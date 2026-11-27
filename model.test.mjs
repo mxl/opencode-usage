@@ -38,7 +38,7 @@ test("labels use the first two local characters without deduplication or reservi
 });
 
 test("bar uses fixed 5h:W:M triplets and dashes for absent windows", () => {
-  assert.equal(compactLine(go, cpa), "GO 14:59:36  AD 18:87:-  CH -:-:-  CH -:-:-");
+  assert.equal(compactLine(go, cpa), "GO 14:59:36  AD 18:87:-  CH -:-:-");
   assert.equal(compactLine({ ok: true, rolling: { limited: true, left: 0 } }, { ok: true, accounts: [] }), "GO 0:-:-  CPA empty");
   assert.equal(compactLine({ ok: true, weekly: { left: 59 } }, { ok: true, accounts: [] }), "GO -:59:-  CPA empty");
   assert.equal(compactLine({ ok: true }, { ok: true, accounts: [{ account: "failed@example.org", quotaError: "usage HTTP 403" }] }), "GO -:-:-  FA ?:?:?");
@@ -56,8 +56,18 @@ test("adaptive bar switches all accounts at the exact full-line width", () => {
   const full = compactLine(go, cpa);
   assert.equal(adaptiveGroups(go, cpa, full.length).join("  "), full);
   assert.equal(adaptiveGroups(go, cpa, full.length + 1).join("  "), full);
-  assert.equal(adaptiveGroups(go, cpa, full.length - 1).join("  "), "GO 14  AD 18  CH ?  CH ?");
-  assert.equal(adaptiveGroups(go, cpa, 1).length, 4);
+  assert.equal(adaptiveGroups(go, cpa, full.length - 1).join("  "), "GO 14  AD 18  CH ?");
+  assert.equal(adaptiveGroups(go, cpa, 1).length, 3);
+});
+
+test("bar leaves disabled accounts to the dashboard and names an all-disabled set", () => {
+  const accounts = { ok: true, accounts: [
+    { account: "off@example.org", disabled: true, windows: [{ label: "5h", left: 40 }] },
+  ] };
+  assert.equal(compactLine({ enabled: false }, accounts), "CPA off");
+  assert.equal(compactLine({ enabled: false }, { ok: true, accounts: [] }), "CPA empty");
+  assert.equal(compactLine(go, accounts), "GO 14:59:36  CPA off");
+  assert.ok(dashboardLines(go, accounts).some((line) => line.includes("5h:40%")));
 });
 
 test("separate row reserves only its horizontal padding", () => {

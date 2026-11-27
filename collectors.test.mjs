@@ -126,7 +126,7 @@ test("CPA API-call malformed and failed upstream responses never leak bodies", a
   }
 });
 
-test("CPA excludes disabled accounts without requesting their quota", async () => {
+test("CPA includes disabled accounts and still reads their quota", async () => {
   const files = [
     {provider:'codex', account:'active@example.org', auth_index:'active', disabled:false},
     {provider:'codex', account:'disabled@example.org', auth_index:'disabled', disabled:true},
@@ -135,13 +135,24 @@ test("CPA excludes disabled accounts without requesting their quota", async () =
   const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
     if (url.endsWith('/credentials')) return json({files});
     calls.push(JSON.parse(options.body).authIndex);
-    return json({status_code:200,body:{rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:20}}}});
+    return json({status_code:200,body:{plan_type:'plus',rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:20}}}});
   }});
   const result = await c.fetchClipProxy();
-  assert.deepEqual(result.accounts.map(account => account.account), ['active@example.org']);
-  assert.deepEqual(calls, ['active']);
-  assert.ok(!compactLine({enabled:false}, result).includes('disabled@example.org'));
-  assert.ok(!dashboardLines({enabled:false}, result).some(line => line.includes('disabled@example.org')));
+  assert.deepEqual(result.accounts.map(account => account.account), ['active@example.org','disabled@example.org']);
+  assert.deepEqual(calls.sort(), ['active','disabled']);
+  const [active, disabled] = result.accounts;
+  assert.equal(active.disabled, false);
+  assert.equal(disabled.disabled, true);
+  assert.equal(disabled.source, 'live');
+  assert.equal(disabled.windows[0].left, 80);
+  const bar = compactLine({enabled:false}, result);
+  assert.ok(bar.includes('AC 80:-:-'), 'enabled account stays in the bar');
+  assert.ok(!bar.includes('DI 80'), 'disabled accounts are dashboard-only');
+  const rows = dashboardLines({enabled:false}, result);
+  assert.ok(rows.includes('DI  disabled@example.org  [disabled · plus]'));
+  assert.ok(rows.some(line => line.includes('1 of 2 accounts disabled in CLIProxyAPI')));
+  assert.ok(rows.some(line => line.includes('5h:80%')));
+  assert.ok(!rows.some(line => line.includes('Live quota unavailable')));
 });
 
 test("project costs use configured read-only endpoint, coalesce and preserve only same-month success", async () => {

@@ -80,15 +80,18 @@ export function compactGroups(go, cpa, short = false) {
   if (!cpa) parts.push("CPA …");
   else if (!cpa.ok) parts.push("CPA ?");
   else {
-    const labels = accountLabels(cpa.accounts);
-    cpa.accounts.forEach((account, index) => {
+    // The bar tracks accounts CLIProxyAPI can route to; disabled ones are
+    // dashboard-only (their limits are still worth reading).
+    const active = cpa.accounts.filter((account) => !account.disabled);
+    const labels = accountLabels(active);
+    active.forEach((account, index) => {
       const windows = account.windows ?? codexWindows(account.signals);
       const unknown = Boolean(account.quotaError) && windows.length === 0;
       const text = short ? shortestValue(windows) : compactTriplet(windows, unknown);
       const fallback = account.source === "captured" && windows.length ? "~" : "";
       parts.push(`${labels[index]} ${text}${fallback}`);
     });
-    if (!cpa.accounts.length) parts.push("CPA empty");
+    if (!active.length) parts.push(cpa.accounts.length ? "CPA off" : "CPA empty");
   }
   return parts;
 }
@@ -183,6 +186,8 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
     lines.push("", "CLIProxyAPI");
     if (!cpa?.ok) lines.push(`  Unavailable: ${cpa?.error ?? "loading"}`);
     else {
+      const disabledCount = cpa.accounts.filter((account) => account.disabled).length;
+      if (disabledCount) lines.push(`  ${disabledCount} of ${cpa.accounts.length} accounts disabled in CLIProxyAPI — excluded from routing; limits are still queried.`);
       const labels = accountLabels(cpa.accounts);
       cpa.accounts.forEach((account, index) => {
         const plan = account.plan ?? account.signals?.["X-Codex-Plan-Type"];
