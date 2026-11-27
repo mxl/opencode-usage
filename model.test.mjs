@@ -60,6 +60,26 @@ test("adaptive bar switches all accounts at the exact full-line width", () => {
   assert.equal(adaptiveGroups(go, cpa, 1).length, 3);
 });
 
+test("a spent window shows its reset countdown instead of a zero", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const goSpent = { ok: true, rolling: { left: 14 }, weekly: { left: 59 }, monthly: { left: 0, resetsAt: "2030-01-03T07:00:00Z" } };
+  const accounts = { ok: true, accounts: [
+    { account: "spent@example.org", windows: [
+      { label: "5h", left: 0, resetsAt: "2030-01-01T02:15:00Z" },
+      { label: "W", left: 42, resetsAt: "2030-01-05T00:00:00Z" },
+    ] },
+    { account: "captured@example.org", source: "captured", windows: [{ label: "M", left: 0, resetsAt: "2030-01-03T00:00:00Z" }] },
+  ] };
+  assert.equal(compactLine(goSpent, accounts, now), "GO 14:59:2d7h  SP 2h15m:42:-  CA -:-:2d~");
+  // Narrow bar keeps the same rule for the shortest exhausted window.
+  assert.equal(adaptiveGroups(goSpent, accounts, 1, undefined, now).join("  "), "GO 14  SP 2h15m  CA 2d~");
+  // Due or unreported resets keep the observed zero rather than inventing a wait.
+  const noReset = { ok: true, accounts: [{ account: "stale@example.org", windows: [{ label: "5h", left: 0 }] }] };
+  assert.equal(compactLine({ enabled: false }, noReset, now), "ST 0:-:-");
+  const due = { ok: true, accounts: [{ account: "due@example.org", windows: [{ label: "5h", left: 0, resetsAt: "2029-12-31T23:59:00Z" }] }] };
+  assert.equal(compactLine({ enabled: false }, due, now), "DU 0:-:-");
+});
+
 test("bar leaves disabled accounts to the dashboard and names an all-disabled set", () => {
   const accounts = { ok: true, accounts: [
     { account: "off@example.org", disabled: true, windows: [{ label: "5h", left: 40 }] },

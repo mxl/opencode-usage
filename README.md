@@ -88,6 +88,7 @@ Project spend appears only in `/limits`, not the compact quota bar. It includes 
 The bar occupies its own row below OpenCode's status on home and session screens. Click it or run `/limits` for the full dashboard. `Esc` returns to the prior page/session; `R` refreshes.
 
 - When space permits, compact values occupy **5h:W:M** positions: `GO 80:40:-` means 80% five-hour, 40% weekly, no monthly window reported. In narrower bars every account instead shows its shortest reported interval, e.g. `GO 80  AA 63`; groups wrap if needed. Longer-window restrictions can be hidden in this view—open the dashboard to see all windows.
+- An exhausted window (0% remaining) shows how long until it resets instead of the zero: up to two units, e.g. `GO 100:87:10d19h` — days and hours, hours and minutes, or minutes. The countdown is red like the zero it replaces. A reset already due or not reported keeps the observed `0`.
 - Account labels are the first two characters before `@`, uppercased, or `?` if empty. Labels can repeat, including `GO`; the dashboard shows full account identities.
 - `-` means absent/not reported; `?` means unknown or unavailable. An enabled source failure is shown without hiding other sources.
 - Each numeric value is independently colored: below 10% red, below 30% yellow, otherwise the theme's normal text color. Account labels remain neutral. No `!` restriction markers are appended.

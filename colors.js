@@ -1,8 +1,27 @@
 // Keep account names neutral. Color dashboard window/value pairs and each
 // number in a compact 5h:W:M triplet independently.
+//
+// A spent window occupies its value slot with a reset countdown instead of a
+// zero (see model.countdown): 2d21h, 3d, 5h, 3h12m or 31m. The window has no
+// quota left, so the countdown is red no matter how far away the reset is.
+const RESET = "(?:\\d+d(?:\\d+h)?|\\d+h(?:\\d+m)?|\\d+m)";
+const VALUE = `(?:${RESET}|-|\\?|\\d+)`;
+const NUMERIC = /^-?\d+$/;
+const DURATION = new RegExp(`^${RESET}$`);
+const EXHAUSTED = "#ff6b6b";
+
 function colorFor(value) {
-  return value < 10 ? "#ff6b6b" : value < 30 ? "#facc15" : undefined;
+  return value < 10 ? EXHAUSTED : value < 30 ? "#facc15" : undefined;
 }
+
+function valueColor(value) {
+  if (NUMERIC.test(value)) return colorFor(Number(value));
+  return DURATION.test(value) ? EXHAUSTED : undefined;
+}
+
+const TRIPLETS = new RegExp(
+  `(^| {2}| · )([A-Z][A-Z0-9]*(?:\\.[A-Z0-9]+)?) (${VALUE}:${VALUE}:${VALUE})(~*)`, "g");
+const COMPACT = new RegExp(`^( *)([A-Z][A-Z0-9]*(?:\\.[A-Z0-9]+)?) (${VALUE})(~*)$`);
 
 function labeledParts(text) {
   const pattern = /((?:\d+(?:m|h|d)|W|M):\d+(?:\.\d+)?%?)/g;
@@ -13,17 +32,15 @@ function labeledParts(text) {
 }
 
 export function percentageParts(text) {
-  const triplets = /(^| {2}| · )([A-Z][A-Z0-9]*(?:\.[A-Z0-9]+)?) ((?:\d+|-|\?):(?:\d+|-|\?):(?:\d+|-|\?))(~*)/g;
   const parts = [];
   let cursor = 0;
-  for (const match of text.matchAll(triplets)) {
+  for (const match of text.matchAll(TRIPLETS)) {
     const start = match.index;
     parts.push(...labeledParts(text.slice(cursor, start)));
     parts.push({ text: `${match[1]}${match[2]} `, color: undefined });
     match[3].split(":").forEach((value, index) => {
       if (index) parts.push({ text: ":", color: undefined });
-      const numeric = /^-?\d+$/.test(value) ? Number(value) : undefined;
-      parts.push({ text: value, color: numeric === undefined ? undefined : colorFor(numeric) });
+      parts.push({ text: value, color: valueColor(value) });
     });
     if (match[4]) parts.push({ text: match[4], color: undefined });
     cursor = start + match[0].length;
@@ -35,11 +52,11 @@ export function percentageParts(text) {
 // The bar supplies a single group here, avoiding accidental coloring of
 // unrelated numbers in dashboard text.
 export function compactPercentageParts(text) {
-  const match = /^( *)([A-Z][A-Z0-9]*(?:\.[A-Z0-9]+)?) (\d+)(~*)$/.exec(text);
+  const match = COMPACT.exec(text);
   if (!match) return percentageParts(text);
   return [
     { text: `${match[1]}${match[2]} `, color: undefined },
-    { text: match[3], color: colorFor(Number(match[3])) },
+    { text: match[3], color: valueColor(match[3]) },
     ...(match[4] ? [{ text: match[4], color: undefined }] : []),
   ];
 }

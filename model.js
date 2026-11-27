@@ -46,11 +46,21 @@ function windowText(window, suffix = "") {
   return `${window.label}:${window.left === undefined ? "?" : `${window.left}${suffix}`}`;
 }
 
-function compactTriplet(windows, unknown = false) {
+// A spent window is better described by when it reopens than by a bare zero:
+// the bar shows the reset countdown in place of the depleted value.
+function barValue(window, now) {
+  if (window.left === undefined) return "?";
+  if (window.left !== 0) return String(window.left);
+  const reset = countdown(window.resetsAt, now);
+  // "due" is not a duration; keep the reported zero when nothing is left to wait for.
+  return reset && reset !== "due" ? reset : "0";
+}
+
+function compactTriplet(windows, unknown = false, now) {
   const values = { "5h": "-", W: "-", M: "-" };
   for (const window of windows) {
     if (!(window.label in values)) continue;
-    values[window.label] = window.left === undefined ? "?" : String(window.left);
+    values[window.label] = barValue(window, now);
   }
   if (unknown && Object.values(values).every((value) => value === "-")) {
     values["5h"] = values.W = values.M = "?";
@@ -66,16 +76,15 @@ function duration(window) {
   return match ? Number(match[1]) * { m: 60, h: 3600, d: 86400 }[match[2]] : Infinity;
 }
 
-function shortestValue(windows) {
+function shortestValue(windows, now) {
   const sorted = windows.map((window) => ({ window, seconds: duration(window) }))
     .filter(({ seconds }) => Number.isFinite(seconds)).sort((a, b) => a.seconds - b.seconds);
-  const window = sorted[0]?.window;
-  return window?.left === undefined ? "?" : String(window.left);
+  return sorted[0] ? barValue(sorted[0].window, now) : "?";
 }
 
-export function compactGroups(go, cpa, short = false) {
+export function compactGroups(go, cpa, short = false, now = Date.now()) {
   const goQuota = go?.ok ? goWindows(go) : [];
-  const parts = go?.enabled === false ? [] : [!go ? "GO …" : `GO ${short ? shortestValue(goQuota) : compactTriplet(goQuota, !go.ok)}`];
+  const parts = go?.enabled === false ? [] : [!go ? "GO …" : `GO ${short ? shortestValue(goQuota, now) : compactTriplet(goQuota, !go.ok, now)}`];
   if (cpa?.enabled === false) return parts.length ? parts : ["Limits · /limits setup"];
   if (!cpa) parts.push("CPA …");
   else if (!cpa.ok) parts.push("CPA ?");
@@ -87,7 +96,7 @@ export function compactGroups(go, cpa, short = false) {
     active.forEach((account, index) => {
       const windows = account.windows ?? codexWindows(account.signals);
       const unknown = Boolean(account.quotaError) && windows.length === 0;
-      const text = short ? shortestValue(windows) : compactTriplet(windows, unknown);
+      const text = short ? shortestValue(windows, now) : compactTriplet(windows, unknown, now);
       const fallback = account.source === "captured" && windows.length ? "~" : "";
       parts.push(`${labels[index]} ${text}${fallback}`);
     });
@@ -96,13 +105,13 @@ export function compactGroups(go, cpa, short = false) {
   return parts;
 }
 
-export function compactLine(go, cpa) {
-  return compactGroups(go, cpa).join("  ");
+export function compactLine(go, cpa, now = Date.now()) {
+  return compactGroups(go, cpa, false, now).join("  ");
 }
 
-export function adaptiveGroups(go, cpa, width, measure = (text) => text.length) {
-  const full = compactGroups(go, cpa);
-  return width === undefined || measure(full.join("  ")) <= width ? full : compactGroups(go, cpa, true);
+export function adaptiveGroups(go, cpa, width, measure = (text) => text.length, now = Date.now()) {
+  const full = compactGroups(go, cpa, false, now);
+  return width === undefined || measure(full.join("  ")) <= width ? full : compactGroups(go, cpa, true, now);
 }
 
 // The app slot gets its own row; only the bar's horizontal padding is reserved.

@@ -40,3 +40,25 @@ test("short compact values retain strict thresholds and neutral account labels",
     assert.equal(parts[2].color, undefined);
   }
 });
+
+test("a reset countdown in a value slot is red and keeps sibling colors", () => {
+  const bar = "GO 5:87:2d19h  AA 31m:-:-  CH 8h:-:-";
+  const parts = percentageParts(bar);
+  assert.equal(flatten(bar), bar);
+  assert.deepEqual(parts.filter(({ text }) => /^\d+\S*$/.test(text)).map(({ text, color }) => [text, color]), [
+    ["5", "#ff6b6b"], ["87", undefined], ["2d19h", "#ff6b6b"],
+    ["31m", "#ff6b6b"], ["8h", "#ff6b6b"],
+  ]);
+  const compact = compactPercentageParts("GO 2d19h");
+  assert.equal(compact.map((part) => part.text).join(""), "GO 2d19h");
+  assert.equal(compact[1].color, "#ff6b6b");
+  const short = compactPercentageParts("  AA 3h12m~");
+  assert.equal(short.map((part) => part.text).join(""), "  AA 3h12m~");
+  assert.equal(short[1].color, "#ff6b6b");
+  assert.equal(short[2].color, undefined, "the captured marker stays neutral");
+});
+
+test("durations outside a value slot are not colored", () => {
+  const dashboard = "  W:10%    reset 2d21h";
+  assert.deepEqual(percentageParts(dashboard).filter(({ color }) => color).map(({ text }) => text), ["W:10%"]);
+});
