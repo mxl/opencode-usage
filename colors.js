@@ -23,11 +23,17 @@ const TRIPLETS = new RegExp(
   `(^| {2}| · )([A-Z][A-Z0-9]*(?:\\.[A-Z0-9]+)?) (${VALUE}:${VALUE}:${VALUE})(~*)`, "g");
 const COMPACT = new RegExp(`^( *)([A-Z][A-Z0-9]*(?:\\.[A-Z0-9]+)?) (${VALUE})(~*)$`);
 
+// Dashboard rows and the labeled bar form (`GO M:10d18h`) pair a window label
+// with a value; the value may be a percentage or a reset countdown.
+const LABELED = new RegExp(`((?:\\d+(?:m|h|d)|W|M):(?:${RESET}|\\d+(?:\\.\\d+)?%?))`, "g");
+const LABELED_VALUE = new RegExp(`^(?:\\d+(?:m|h|d)|W|M):(${RESET}|\\d+(?:\\.\\d+)?)%?$`);
+
 function labeledParts(text) {
-  const pattern = /((?:\d+(?:m|h|d)|W|M):\d+(?:\.\d+)?%?)/g;
-  return text.split(pattern).filter(Boolean).map((part) => {
-    const match = /^(?:(?:\d+(?:m|h|d)|W|M):)(\d+(?:\.\d+)?)%?$/.exec(part);
-    return { text: part, color: match ? colorFor(Number(match[1])) : undefined };
+  return text.split(LABELED).filter(Boolean).map((part) => {
+    const match = LABELED_VALUE.exec(part);
+    if (!match) return { text: part, color: undefined };
+    const numeric = Number(match[1]);
+    return { text: part, color: Number.isFinite(numeric) && !DURATION.test(match[1]) ? colorFor(numeric) : EXHAUSTED };
   });
 }
 

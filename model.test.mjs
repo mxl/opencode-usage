@@ -70,9 +70,9 @@ test("a spent window shows its reset countdown instead of a zero", () => {
     ] },
     { account: "captured@example.org", source: "captured", windows: [{ label: "M", left: 0, resetsAt: "2030-01-03T00:00:00Z" }] },
   ] };
-  assert.equal(compactLine(goSpent, accounts, now), "GO 14:59:2d7h  SP 2h15m:42:-  CA -:-:2d~");
-  // Narrow bar keeps the same rule for the shortest exhausted window.
-  assert.equal(adaptiveGroups(goSpent, accounts, 1, undefined, now).join("  "), "GO 14  SP 2h15m  CA 2d~");
+  assert.equal(compactLine(goSpent, accounts, now), "GO M:2d7h  SP 2h15m:42:-  CA -:-:2d~");
+  // Narrow bar keeps the same rule: the blocking interval, not a smaller one.
+  assert.equal(adaptiveGroups(goSpent, accounts, 1, undefined, now).join("  "), "GO 2d7h  SP 2h15m  CA 2d~");
   // Due or unreported resets keep the observed zero rather than inventing a wait.
   const noReset = { ok: true, accounts: [{ account: "stale@example.org", windows: [{ label: "5h", left: 0 }] }] };
   assert.equal(compactLine({ enabled: false }, noReset, now), "ST 0:-:-");
@@ -97,7 +97,44 @@ test("separate row reserves only its horizontal padding", () => {
   assert.equal(footerAvailableWidth(3), 0);
 });
 
-test("short bar uses shortest reported interval, not the most restrictive quota", () => {
+test("a longer exhausted window hides shorter intervals in the bar and dashboard", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const windows = (spent) => [
+    { label: "5h", left: 88, resetsAt: "2030-01-01T04:00:00Z" },
+    { label: "W", left: 41, resetsAt: "2030-01-04T00:00:00Z" },
+    { label: "M", left: 55, resetsAt: "2030-01-11T00:00:00Z" },
+  ].map((window) => window.label === spent ? { ...window, left: 0 } : window);
+  const account = (name, spent) => ({ ok: true, accounts: [{ account: name, windows: windows(spent) }] });
+
+  // Monthly exhausted: 5h and W cannot be spent, so only the held window shows.
+  const monthly = account("monthly@example.org", "M");
+  assert.equal(compactLine({ enabled: false }, monthly, now), "MO M:10d");
+  const rows = dashboardLines({ enabled: false }, monthly, undefined, now);
+  assert.ok(rows.some((line) => line.includes("M:0%") && line.includes("reset 10d")));
+  assert.ok(!rows.some((line) => line.includes("5h:88%") || line.includes("W:41%")));
+  assert.ok(rows.includes("  Held by the monthly limit — shorter windows omitted until it resets."));
+
+  // Weekly exhausted: only the shorter 5h window drops out.
+  const weekly = account("weekly@example.org", "W");
+  assert.equal(compactLine({ enabled: false }, weekly, now), "WE W:3d M:55");
+  const weeklyRows = dashboardLines({ enabled: false }, weekly, undefined, now);
+  assert.ok(!weeklyRows.some((line) => line.includes("5h:88%")));
+  assert.ok(weeklyRows.some((line) => line.includes("M:55%")));
+
+  // A spent 5h window holds nothing shorter, so every interval still shows.
+  const shortest = account("shortest@example.org", "5h");
+  assert.equal(compactLine({ enabled: false }, shortest, now), "SH 4h:41:55");
+  assert.ok(!dashboardLines({ enabled: false }, shortest, undefined, now).some((line) => line.includes("Held by")));
+
+  // GO follows the same rule.
+  const goMonthly = { ok: true, rolling: { left: 90 }, weekly: { left: 70 }, monthly: { left: 0, resetsAt: "2030-01-11T00:00:00Z" } };
+  assert.equal(compactLine(goMonthly, { enabled: false }, now), "GO M:10d");
+  const goRows = dashboardLines(goMonthly, { enabled: false }, undefined, now);
+  assert.ok(!goRows.some((line) => line.includes("5h:90%") || line.includes("W:70%")));
+  assert.ok(goRows.includes("  Held by the monthly limit — shorter windows omitted until it resets."));
+});
+
+test("short bar shows the blocking interval instead of a smaller usable one", () => {
   const accounts = { ok: true, accounts: [
     { account: "weekly@example.org", windows: [{ label: "M", left: 0 }, { label: "W", left: 63 }] },
     { account: "monthly@example.org", windows: [{ label: "M", left: 100 }], source: "captured" },
@@ -105,7 +142,7 @@ test("short bar uses shortest reported interval, not the most restrictive quota"
     { account: "unknown@example.org", windows: [{ label: "5h" }, { label: "W", left: 50 }] },
   ] };
   assert.equal(adaptiveGroups({ ok: true, weekly: { left: 72 }, monthly: { left: 0 } }, accounts, 1).join("  "),
-    "GO 72  WE 63  MO 100~  OT 88  UN ?");
+    "GO 0  WE 0  MO 100~  OT 0  UN ?");
   assert.equal(adaptiveGroups({ enabled: false }, { enabled: false }, 1).join(""), "Limits · /limits setup");
 });
 

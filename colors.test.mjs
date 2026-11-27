@@ -58,6 +58,23 @@ test("a reset countdown in a value slot is red and keeps sibling colors", () => 
   assert.equal(short[2].color, undefined, "the captured marker stays neutral");
 });
 
+test("labeled bar values color their countdown red and percentages by threshold", () => {
+  assert.deepEqual(compactPercentageParts("GO M:10d18h"), [
+    { text: "GO ", color: undefined },
+    { text: "M:10d18h", color: "#ff6b6b" },
+  ]);
+  assert.deepEqual(compactPercentageParts("WE W:3d M:55"), [
+    { text: "WE ", color: undefined },
+    { text: "W:3d", color: "#ff6b6b" },
+    { text: " ", color: undefined },
+    { text: "M:55", color: undefined },
+  ]);
+  const low = compactPercentageParts("MO M:9");
+  assert.equal(low[1].color, "#ff6b6b");
+  assert.deepEqual(percentageParts("  M:0%    reset 10d18h").filter(({ color }) => color).map(({ text, color }) => [text, color]),
+    [["M:0%", "#ff6b6b"]]);
+});
+
 test("durations outside a value slot are not colored", () => {
   const dashboard = "  W:10%    reset 2d21h";
   assert.deepEqual(percentageParts(dashboard).filter(({ color }) => color).map(({ text }) => text), ["W:10%"]);

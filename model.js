@@ -57,8 +57,12 @@ function barValue(window, now) {
 }
 
 function compactTriplet(windows, unknown = false, now) {
+  const visible = visibleWindows(windows);
+  // Omitting a window leaves positions unreadable, so the surviving windows
+  // carry their labels instead of dashes for the gaps: `GO M:10d18h`.
+  if (visible.length < windows.length) return visible.map((window) => `${window.label}:${barValue(window, now)}`).join(" ");
   const values = { "5h": "-", W: "-", M: "-" };
-  for (const window of windows) {
+  for (const window of visible) {
     if (!(window.label in values)) continue;
     values[window.label] = barValue(window, now);
   }
@@ -76,7 +80,34 @@ function duration(window) {
   return match ? Number(match[1]) * { m: 60, h: 3600, d: 86400 }[match[2]] : Infinity;
 }
 
+// A blocked account cannot spend its shorter windows: the longest exhausted
+// interval holds the account until it resets, so smaller intervals say nothing
+// about what is usable. Their numbers are dropped rather than shown as fresh.
+function blockingWindow(windows) {
+  let blocking;
+  for (const window of windows) {
+    if (window.left !== 0) continue;
+    if (!blocking || duration(window) > duration(blocking)) blocking = window;
+  }
+  return blocking;
+}
+
+function visibleWindows(windows) {
+  const blocking = blockingWindow(windows);
+  if (!blocking) return windows;
+  const held = duration(blocking);
+  return windows.filter((window) => duration(window) >= held);
+}
+
+function windowName(window) {
+  return { W: "weekly", M: "monthly" }[window.label] ?? window.label;
+}
+
 function shortestValue(windows, now) {
+  // A held account reports the blocking interval, not a smaller one that is
+  // merely full while the account is still unusable.
+  const blocking = blockingWindow(windows);
+  if (blocking) return barValue(blocking, now);
   const sorted = windows.map((window) => ({ window, seconds: duration(window) }))
     .filter(({ seconds }) => Number.isFinite(seconds)).sort((a, b) => a.seconds - b.seconds);
   return sorted[0] ? barValue(sorted[0].window, now) : "?";
@@ -182,12 +213,20 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
     const limited = window.limited && window.left !== 0 ? " · rate-limited" : "";
     return `  ${windowText(window, "%")}${limited}    reset ${reset ?? "unknown"}${reset === "due" ? " (awaiting fresh quota)" : ""}`;
   };
+  // Shorter intervals are omitted while a longer exhausted one holds the
+  // account; the note keeps the omission visible instead of silent.
+  const windowLines = (windows, line) => visibleWindows(windows).map(line);
+  const heldLines = (windows) => {
+    const blocking = blockingWindow(windows);
+    if (!blocking || visibleWindows(windows).length === windows.length) return [];
+    return [`  Held by the ${windowName(blocking)} limit — shorter windows omitted until it resets.`];
+  };
   if (go?.enabled !== false) {
     lines.push("GO  OpenCode Go");
     if (!go?.ok) lines.push(`  Unavailable: ${go?.error ?? "loading"}`);
     else {
       const windows = goWindows(go);
-      lines.push(...windows.map(detail));
+      lines.push(...windowLines(windows, detail), ...heldLines(windows));
       if (!windows.length) lines.push("  No usage windows reported");
     }
   }
@@ -203,7 +242,7 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
         const state = account.disabled ? "disabled" : account.blocked ? "quota-blocked" : account.cooldowns || account.usageLimited ? "throttled" : account.status ?? "active";
         lines.push("", `${labels[index]}  ${account.account}  [${state}${plan ? ` · ${plan}` : ""}]`);
         const windows = account.windows ?? codexWindows(account.signals);
-        lines.push(...(windows.length ? windows.map(detail) : ["  Remaining quota unavailable — no usage windows returned"]));
+        lines.push(...(windows.length ? [...windowLines(windows, detail), ...heldLines(windows)] : ["  Remaining quota unavailable — no usage windows returned"]));
         lines.push(...accountRestrictionLines(account, windows));
         if (account.source === "captured") {
           const observed = account.observedAt ? ` · observed ${new Date(account.observedAt).toLocaleString()}` : "";
