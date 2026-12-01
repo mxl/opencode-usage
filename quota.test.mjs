@@ -50,6 +50,30 @@ test('account selection matches UI and token substitution remains server-side', 
   assert.throws(() => quotaRequest({}), /missing auth index/);
 });
 
+test('reset credits are read as counts and stay absent when unreported', () => {
+  const envelopeWith = (extra) => ({ status_code: 200, body: JSON.stringify({ plan_type: 'plus', rate_limit: { primary_window: { used_percent: 40, limit_window_seconds: 18000 } }, ...extra }) });
+  assert.deepEqual(parseUsageResponse(envelopeWith({ rate_limit_reset_credits: { available_count: 3, applicable_available_count: 1 } })).resets,
+    { available: 3, applicable: 1 });
+  // Zero is a real answer (nothing banked); missing or malformed is not.
+  assert.deepEqual(parseUsageResponse(envelopeWith({ rate_limit_reset_credits: { available_count: 0, applicable_available_count: 0 } })).resets,
+    { available: 0, applicable: 0 });
+  assert.deepEqual(parseUsageResponse(envelope({ primary_window: { used_percent: 40, limit_window_seconds: 18000 } })).resets,
+    { available: undefined, applicable: undefined });
+  assert.deepEqual(parseUsageResponse(envelopeWith({ rate_limit_reset_credits: { available_count: -1, applicable_available_count: 'many' } })).resets,
+    { available: undefined, applicable: undefined });
+});
+
+test('the dashboard reports banked reset credits only when positive', () => {
+  const make = (resets) => dashboardLines({ enabled: false }, { ok: true, accounts: [
+    { account: 'credits@example.org', resets, windows: [{ label: '5h', left: 40 }] },
+  ] });
+  assert.ok(make({ available: 3, applicable: 0 }).includes('  Resets: 3 available · 0 usable now'));
+  assert.ok(make({ available: 1 }).includes('  Resets: 1 available'));
+  assert.ok(!make({ available: 0, applicable: 0 }).some((line) => line.includes('Resets:')));
+  assert.ok(!make(undefined).some((line) => line.includes('Resets:')));
+  assert.ok(!make({ available: 2, applicable: 2 }).some((line) => line.includes('quota')));
+});
+
 test('captured fallback is explicitly marked rather than presented as live', () => {
   const account={account:'old@example.org',source:'captured',observedAt:'2030-01-01T00:00:00Z',signals:{'X-Codex-Primary-Window-Minutes':'300','X-Codex-Primary-Used-Percent':'50'},quotaError:'usage HTTP 403'};
   const cpa={ok:true,accounts:[account]};

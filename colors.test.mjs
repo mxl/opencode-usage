@@ -73,6 +73,12 @@ test("labeled bar values color their countdown red and percentages by threshold"
   assert.equal(low[1].color, "#ff6b6b");
   assert.deepEqual(percentageParts("  M:0%    reset 10d18h").filter(({ color }) => color).map(({ text, color }) => [text, color]),
     [["M:0%", "#ff6b6b"]]);
+  // An all-disabled source reports its nearest reset in the same slot, so it
+  // reads as unavailable rather than as remaining quota.
+  assert.deepEqual(compactPercentageParts("CPA 2h"), [
+    { text: "CPA ", color: undefined },
+    { text: "2h", color: "#ff6b6b" },
+  ]);
 });
 
 test("durations outside a value slot are not colored", () => {

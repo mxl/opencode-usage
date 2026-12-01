@@ -94,7 +94,8 @@ The bar occupies its own row below OpenCode's status on home and session screens
 - `-` means absent/not reported or omitted while a longer limit holds the account; `?` means unknown or unavailable. An enabled source failure is shown without hiding other sources.
 - Each numeric value is independently colored: below 10% red, below 30% yellow, otherwise the theme's normal text color. Account labels remain neutral. No `!` restriction markers are appended.
 - `~` marks captured-header fallback quota, which may be stale. The dashboard shows its observation time when available and reports live-read failures. Quota blocks appear in account status; rate-limited windows, relevant cooldowns and resets appear alongside the remaining quota.
-- The bar lists only accounts CLIProxyAPI can currently route to. Disabled accounts are dashboard-only, marked `[disabled]` there; when every account is disabled the bar shows `CPA off` and the dashboard still reads their limits.
+- Banked manual reset credits appear under an account as `Resets: 3 available · 0 usable now` — the first number is what the account has accumulated, the second how many can be spent right now. The line is omitted when nothing is banked. Credits come from the live usage response only, so captured-header accounts do not show them, and the plugin never spends one.
+- The bar lists only accounts CLIProxyAPI can currently route to. Disabled accounts are dashboard-only, marked `[disabled]` there. When every account is disabled the bar instead shows the time until the nearest quota reset, e.g. `CPA 1h11m`; `CPA off` appears only when no reset is known. The dashboard still reads and lists their limits.
 - A reset marked `due` is not proof quota replenished; no inference is sent to test it.
 - Disabled sources are hidden, not shown as failures. With quota sources disabled the bar is a muted setup link; `/limits` also explains setup when every source is disabled.
 

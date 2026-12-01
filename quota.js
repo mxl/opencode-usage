@@ -22,6 +22,15 @@ export function chatgptAccountId(file) {
   }
 }
 
+// Reset credits are a count, not a quota window. Accept only reported
+// non-negative integers so a missing or malformed field stays absent.
+function resetCount(value) {
+  if (typeof value !== "number" && typeof value !== "string") return undefined;
+  if (typeof value === "string" && !value.trim()) return undefined;
+  const count = Number(value);
+  return Number.isFinite(count) && count >= 0 ? Math.trunc(count) : undefined;
+}
+
 export function parseUsageResponse(response, now = Date.now()) {
   const code = Number(response?.status_code);
   if (code < 200 || code >= 300 || !Number.isFinite(code)) throw new Error(`usage HTTP ${code || "unknown"}`);
@@ -50,7 +59,15 @@ export function parseUsageResponse(response, now = Date.now()) {
   const usageLimitReasons = [];
   if (rate.limit_reached === true) usageLimitReasons.push("limit_reached=true");
   if (rate.allowed === false) usageLimitReasons.push("allowed=false");
-  return { windows, plan: body.plan_type ?? body.planType, usageLimited: usageLimitReasons.length > 0, usageLimitReasons };
+  // Manual reset credits: available_count is what the account has banked,
+  // applicable_available_count what can be spent right now. Both are counts;
+  // the latter is not a subset guarantee, so keep each on its own.
+  const credits = body?.rate_limit_reset_credits ?? body?.rateLimitResetCredits;
+  return { windows, plan: body.plan_type ?? body.planType, usageLimited: usageLimitReasons.length > 0, usageLimitReasons,
+    resets: {
+      available: resetCount(credits?.available_count ?? credits?.availableCount),
+      applicable: resetCount(credits?.applicable_available_count ?? credits?.applicableAvailableCount),
+    } };
 }
 
 export function quotaRequest(file) {

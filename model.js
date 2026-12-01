@@ -113,6 +113,21 @@ function shortestValue(windows, now) {
   return sorted[0] ? barValue(sorted[0].window, now) : "?";
 }
 
+// With every account disabled nothing is routable, so the bar answers the only
+// useful question left: when does quota refresh? Report the soonest reset
+// across all their windows instead of a dead "off".
+function nearestResetValue(accounts, now) {
+  let soonest;
+  for (const account of accounts) {
+    for (const window of account.windows ?? codexWindows(account.signals)) {
+      const time = Date.parse(window.resetsAt);
+      if (!Number.isFinite(time) || time <= now) continue;
+      if (soonest === undefined || time < soonest) soonest = time;
+    }
+  }
+  return soonest === undefined ? undefined : countdown(new Date(soonest).toISOString(), now);
+}
+
 export function compactGroups(go, cpa, short = false, now = Date.now()) {
   const goQuota = go?.ok ? goWindows(go) : [];
   const parts = go?.enabled === false ? [] : [!go ? "GO …" : `GO ${short ? shortestValue(goQuota, now) : compactTriplet(goQuota, !go.ok, now)}`];
@@ -131,7 +146,13 @@ export function compactGroups(go, cpa, short = false, now = Date.now()) {
       const fallback = account.source === "captured" && windows.length ? "~" : "";
       parts.push(`${labels[index]} ${text}${fallback}`);
     });
-    if (!active.length) parts.push(cpa.accounts.length ? "CPA off" : "CPA empty");
+    if (!active.length) {
+      if (!cpa.accounts.length) parts.push("CPA empty");
+      else {
+        const reset = nearestResetValue(cpa.accounts, now);
+        parts.push(reset ? `CPA ${reset}` : "CPA off");
+      }
+    }
   }
   return parts;
 }
@@ -162,6 +183,17 @@ function cooldownReasonLabel(reason) {
   };
   const key = String(reason ?? "").trim();
   return labels[key] ?? (key.replace(/[_-]+/g, " ").slice(0, 80) || "unspecified");
+}
+
+// Manual reset credits are banked, not refreshed: report the count only when
+// the account actually has one. Applicability is a separate number, since a
+// banked credit may be unusable while no window is spent.
+function resetLines(account) {
+  const available = account.resets?.available;
+  if (!Number.isInteger(available) || available <= 0) return [];
+  const applicable = account.resets?.applicable;
+  const usable = Number.isInteger(applicable) ? ` · ${applicable} usable now` : "";
+  return [`  Resets: ${available} available${usable}`];
 }
 
 function accountRestrictionLines(account, windows) {
@@ -243,6 +275,7 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
         lines.push("", `${labels[index]}  ${account.account}  [${state}${plan ? ` · ${plan}` : ""}]`);
         const windows = account.windows ?? codexWindows(account.signals);
         lines.push(...(windows.length ? [...windowLines(windows, detail), ...heldLines(windows)] : ["  Remaining quota unavailable — no usage windows returned"]));
+        lines.push(...resetLines(account));
         lines.push(...accountRestrictionLines(account, windows));
         if (account.source === "captured") {
           const observed = account.observedAt ? ` · observed ${new Date(account.observedAt).toLocaleString()}` : "";

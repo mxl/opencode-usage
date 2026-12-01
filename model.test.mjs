@@ -90,6 +90,38 @@ test("bar leaves disabled accounts to the dashboard and names an all-disabled se
   assert.ok(dashboardLines(go, accounts).some((line) => line.includes("5h:40%")));
 });
 
+test("with every account disabled the bar shows the nearest quota reset", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const accounts = { ok: true, accounts: [
+    { account: "off-one@example.org", disabled: true, windows: [
+      { label: "5h", left: 40, resetsAt: "2030-01-01T02:00:00Z" },
+      { label: "W", left: 10, resetsAt: "2030-01-04T00:00:00Z" },
+    ] },
+    { account: "off-two@example.org", disabled: true, windows: [{ label: "M", left: 80, resetsAt: "2030-01-01T01:00:00Z" }] },
+  ] };
+  assert.equal(compactLine({ enabled: false }, accounts, now), "CPA 1h", "the soonest reset across every window wins");
+  // Captured headers carry resets too, so the bar works before a live read.
+  const captured = { ok: true, accounts: [
+    { account: "off@example.org", disabled: true, source: "captured", signals: {
+      "X-Codex-Primary-Window-Minutes": "300", "X-Codex-Primary-Used-Percent": "50",
+      "X-Codex-Primary-Reset-At": String(Date.parse("2030-01-01T03:30:00Z") / 1000),
+    } },
+  ] };
+  assert.equal(compactLine({ enabled: false }, captured, now), "CPA 3h30m");
+  // Passive or unknown resets do not invent a countdown.
+  const stale = { ok: true, accounts: [
+    { account: "off@example.org", disabled: true, windows: [{ label: "5h", left: 40, resetsAt: "2029-12-31T00:00:00Z" }] },
+    { account: "gone@example.org", disabled: true, windows: [{ label: "5h", left: 40 }] },
+  ] };
+  assert.equal(compactLine({ enabled: false }, stale, now), "CPA off");
+  // A routable account keeps the per-account listing.
+  const mixed = { ok: true, accounts: [
+    { account: "on@example.org", windows: [{ label: "5h", left: 44 }] },
+    { account: "off@example.org", disabled: true, windows: [{ label: "5h", left: 40, resetsAt: "2030-01-01T02:00:00Z" }] },
+  ] };
+  assert.equal(compactLine({ enabled: false }, mixed, now), "ON 44:-:-");
+});
+
 test("separate row reserves only its horizontal padding", () => {
   assert.equal(footerAvailableWidth(undefined), undefined);
   assert.equal(footerAvailableWidth(100), 96);
