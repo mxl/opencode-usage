@@ -8,7 +8,7 @@ export function displayText(value) {
     .slice(0, 256).trim();
 }
 import { percentLeft } from "./model.js";
-import { parseUsageResponse, quotaRequest } from "./quota.js";
+import { claudeQuotaRequest, parseClaudeUsageResponse, parseUsageResponse, quotaRequest } from "./quota.js";
 
 // Errors from fetch, response bodies, JSON parsing and file reads may contain
 // secrets. Only locally generated, bounded error categories leave collectors.
@@ -63,12 +63,15 @@ export function createCollectors(config, dependencies = {}) {
       if (result.error) return { ok: false, error: result.error };
       if (!Array.isArray(result.body?.files)) return { ok: false, error: "no account data" };
       // Disabled credentials keep their limits worth watching: the dashboard
-      // lists every Codex account, and CLIProxyAPI still answers quota reads
-      // addressed to a specific auth index. The bar filters them out later.
-      const files = result.body.files.filter((file) => file && (file.provider ?? file.type) === "codex");
+      // lists every Codex and Claude account, and CLIProxyAPI still answers
+      // quota reads addressed to a specific auth index. The bar filters
+      // disabled accounts out later.
+      const files = result.body.files.filter((file) => file && ["codex", "claude"].includes(file.provider ?? file.type));
       const accounts = await mapAccounts(files, async (file) => {
+        const provider = file.provider ?? file.type;
         const account = {
-          account: displayText(file.account ?? file.email ?? file.name ?? "?") || "?", status: displayText(file.status),
+          account: displayText(file.account ?? file.email ?? file.name ?? "?") || "?", provider,
+          status: displayText(file.status),
           disabled: Boolean(file.disabled), blocked: Boolean(file.quota_blocked),
           cooldowns: Array.isArray(file.cooldowns) ? file.cooldowns.length : 0,
           cooldownReasons: Array.isArray(file.cooldowns) ? file.cooldowns.map((item) => item?.reason ?? item?.code).filter((reason) => typeof reason === "string").map(displayText) : [],
@@ -78,9 +81,9 @@ export function createCollectors(config, dependencies = {}) {
         try {
           const response = await getJSON(`${base}/v8/management/requests/api-call`, {
             authorization: `Bearer ${password}`, "Content-Type": "application/json",
-          }, { method: "POST", body: JSON.stringify(quotaRequest(file)) });
+          }, { method: "POST", body: JSON.stringify(provider === "claude" ? claudeQuotaRequest(file) : quotaRequest(file)) });
           if (response.error) return { ...account, quotaError: response.error };
-          const usage = parseUsageResponse(response.body);
+          const usage = provider === "claude" ? parseClaudeUsageResponse(response.body) : parseUsageResponse(response.body);
           return { ...account, ...usage, plan: displayText(usage.plan), source: "live", observedAt: new Date().toISOString() };
         } catch (error) { return { ...account, quotaError: safeError(error) }; }
       });

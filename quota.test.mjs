@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chatgptAccountId, parseUsageResponse, quotaRequest } from "./quota.js";
+import { chatgptAccountId, claudeQuotaRequest, parseClaudeUsageResponse, parseUsageResponse, quotaRequest } from "./quota.js";
 import { adaptiveGroups, compactLine, dashboardLines } from "./model.js";
 
 const envelope = (rate_limit) => ({ status_code: 200, body: JSON.stringify({ plan_type: 'plus', rate_limit }) });
@@ -72,6 +72,47 @@ test('the dashboard reports banked reset credits only when positive', () => {
   assert.ok(!make({ available: 0, applicable: 0 }).some((line) => line.includes('Resets:')));
   assert.ok(!make(undefined).some((line) => line.includes('Resets:')));
   assert.ok(!make({ available: 2, applicable: 2 }).some((line) => line.includes('quota')));
+});
+
+test('claude usage windows are read from the OAuth endpoint body', () => {
+  const response = { status_code: 200, body: JSON.stringify({
+    five_hour: { utilization: 11.0, utilization_precise: 10.5, resets_at: '2026-12-02T23:10:00.435609+00:00' },
+    seven_day: { utilization: 2.0, utilization_precise: 1.4, resets_at: '2026-12-04T00:00:00.435638+00:00' },
+    seven_day_opus: null, seven_day_sonnet: null,
+  }) };
+  const usage = parseClaudeUsageResponse(response);
+  assert.deepEqual(usage.windows, [
+    { label: '5h', durationSeconds: 18000, left: 89, limited: false, resetsAt: '2026-12-02T23:10:00.435Z' },
+    { label: 'W', durationSeconds: 604800, left: 98, limited: false, resetsAt: '2026-12-04T00:00:00.435Z' },
+  ]);
+  // Null per-model windows are "no such limit", never a spent limit.
+  assert.deepEqual(usage.resets, { available: undefined, applicable: undefined });
+  assert.equal(usage.usageLimited, false);
+  const partial = parseClaudeUsageResponse({ status_code: 200, body: JSON.stringify({ five_hour: { utilization: 100, locked_reason: 'monthly_limit' } }) });
+  assert.deepEqual(partial.windows.map(({ label, left, limited }) => ({ label, left, limited })), [{ label: '5h', left: 0, limited: true }]);
+  assert.equal(partial.usageLimited, true);
+  const listed = parseClaudeUsageResponse({ status_code: 200, body: JSON.stringify({ limits: [
+    { kind: 'session', group: 'session', percent: 30, resets_at: '2030-01-01T02:00:00Z' },
+    { kind: 'weekly_all', group: 'weekly', percent: 70, severity: 'normal', resets_at: '2030-01-04T00:00:00Z' },
+    { kind: 'weekly_scoped', group: 'weekly', scope: 'opus', percent: 100 },
+  ] }) });
+  assert.deepEqual(listed.windows.map(({ label, left }) => ({ label, left })), [{ label: '5h', left: 70 }, { label: 'W', left: 30 }]);
+  assert.throws(() => parseClaudeUsageResponse({ status_code: 403, body: '{}' }), /usage HTTP 403/);
+  assert.throws(() => parseClaudeUsageResponse({ status_code: 200, body: JSON.stringify({ extra_usage: {} }) }), /windows unavailable/);
+  assert.throws(() => parseClaudeUsageResponse({ status_code: 200, body: 'not json' }));
+});
+
+test('claude requests use the Anthropic usage URL without Codex headers', () => {
+  const request = claudeQuotaRequest({ auth_index: 'claude-index' });
+  assert.equal(request.authIndex, 'claude-index');
+  assert.equal(request.method, 'GET');
+  assert.equal(request.url, 'https://api.anthropic.com/api/oauth/usage');
+  assert.equal(request.header.Authorization, 'Bearer $TOKEN$');
+  assert.equal(request.header['anthropic-version'], '2023-06-01');
+  assert.ok(request.header['anthropic-beta']);
+  assert.equal(request.header['Chatgpt-Account-Id'], undefined);
+  assert.ok(!request.header['User-Agent'].startsWith('codex-tui'));
+  assert.throws(() => claudeQuotaRequest({}), /missing auth index/);
 });
 
 test('captured fallback is explicitly marked rather than presented as live', () => {

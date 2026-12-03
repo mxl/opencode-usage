@@ -69,7 +69,7 @@ test("request failures, HTTP and parser errors are sanitized; sources fail indep
   assert.equal((await malformed.fetchGo()).error, 'request failed');
 });
 
-test("CPA reads Codex only, uses fixed quota GET placeholder, bounds concurrency and retains captured fallback", async () => {
+test("CPA skips unsupported providers, uses fixed quota GET placeholders, bounds concurrency and retains captured fallback", async () => {
   let active = 0;
   let max = 0;
   let calls = 0;
@@ -153,6 +153,62 @@ test("CPA includes disabled accounts and still reads their quota", async () => {
   assert.ok(rows.some(line => line.includes('1 of 2 accounts disabled in CLIProxyAPI')));
   assert.ok(rows.some(line => line.includes('5h:80%')));
   assert.ok(!rows.some(line => line.includes('Live quota unavailable')));
+});
+
+test("CPA serves Codex and Claude accounts from their own quota endpoints", async () => {
+  const files = [
+    {provider:'claude', account:'claude@example.org', auth_index:'claude-index', quota:{signals:{
+      'Anthropic-Ratelimit-Unified-5h-Utilization':'0.10','Anthropic-Ratelimit-Unified-5h-Reset':'1893456000',
+      'Anthropic-Ratelimit-Unified-7d-Utilization':'0.02'}}},
+    {provider:'codex', account:'codex@example.org', auth_index:'codex-index'},
+    {provider:'gemini', account:'other@example.org', auth_index:'other-index'},
+  ];
+  const requests = [];
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    if (url.endsWith('/credentials')) return json({files});
+    const request = JSON.parse(options.body);
+    requests.push(request);
+    if (request.url === 'https://api.anthropic.com/api/oauth/usage') {
+      return json({status_code:200,body:{five_hour:{utilization:25,resets_at:'2030-01-01T02:00:00Z'},seven_day:{utilization:40,resets_at:'2030-01-04T00:00:00Z'}}});
+    }
+    assert.equal(request.url, 'https://chatgpt.com/backend-api/wham/usage');
+    return json({status_code:200,body:{rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:20}}}});
+  }});
+  const result = await c.fetchClipProxy();
+  assert.deepEqual(result.accounts.map(account => [account.account, account.provider]), [
+    ['claude@example.org','claude'], ['codex@example.org','codex'],
+  ]);
+  assert.deepEqual(requests.map(request => request.authIndex).sort(), ['claude-index','codex-index']);
+  const claude = result.accounts[0];
+  assert.equal(claude.source, 'live');
+  assert.deepEqual(claude.windows.map(({label,left}) => ({label,left})), [{label:'5h',left:75},{label:'W',left:60}]);
+  const bar = compactLine({enabled:false}, result);
+  assert.ok(bar.includes('CL 75:60:-'));
+  assert.ok(bar.includes('CO 80:-:-'));
+  const rows = dashboardLines({enabled:false}, result);
+  assert.ok(rows.some(line => line.includes('CL  claude@example.org  [active · Claude]')));
+  assert.ok(rows.some(line => line.includes('CO  codex@example.org  [active]')));
+});
+
+test("a Claude account without a live read keeps its captured Anthropic windows", async () => {
+  const files = [{provider:'claude', account:'claude@example.org', auth_index:'claude-index', quota:{observed_at:'2030-01-01T00:00:00Z',signals:{
+    'Anthropic-Ratelimit-Unified-5h-Utilization':'0.25','Anthropic-Ratelimit-Unified-5h-Reset':'1893456000',
+    'Anthropic-Ratelimit-Unified-7d-Utilization':'0.40'}}}];
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    if (url.endsWith('/credentials')) return json({files});
+    const request = JSON.parse(options.body);
+    assert.equal(request.url, 'https://api.anthropic.com/api/oauth/usage');
+    return json({status_code:403,body:{}});
+  }});
+  const account = (await c.fetchClipProxy()).accounts[0];
+  assert.equal(account.source, 'captured');
+  assert.equal(account.quotaError, 'request failed');
+  assert.equal(account.windows, undefined);
+  const rows = dashboardLines({enabled:false},{ok:true,accounts:[account]});
+  assert.ok(rows.some(line => line.includes('5h:75%')));
+  assert.ok(rows.some(line => line.includes('W:60%')));
+  assert.ok(rows.includes('~ marks a captured fallback that may be stale.'));
+  assert.ok(rows.some(line => line.includes('Live quota unavailable: request failed')));
 });
 
 test("project costs use configured read-only endpoint, coalesce and preserve only same-month success", async () => {

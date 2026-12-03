@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountLabels, adaptiveGroups, codexWindows, compactLine, countdown, dashboardLines, footerAvailableWidth, percentLeft } from "./model.js";
+import { accountLabels, adaptiveGroups, claudeWindows, codexWindows, compactLine, countdown, dashboardLines, footerAvailableWidth, percentLeft } from "./model.js";
 
 const signals = {
   "X-Codex-Primary-Window-Minutes": "300",
@@ -29,6 +29,21 @@ test("only real windows appear, with remaining instead of used", () => {
   assert.equal(windows[0].resetsAt, "2030-01-01T00:00:00.000Z");
   assert.equal(codexWindows({ "X-Codex-Primary-Window-Minutes": "0" }).length, 0);
   assert.equal(codexWindows({ "X-Codex-Primary-Window-Minutes": "300" })[0].left, undefined);
+});
+
+test("captured Anthropic windows use the shared 5h and weekly buckets", () => {
+  const signals = {
+    "Anthropic-Ratelimit-Unified-5h-Utilization": "0.25",
+    "Anthropic-Ratelimit-Unified-5h-Reset": "1893456000",
+    "Anthropic-Ratelimit-Unified-5h-Status": "allowed",
+    "Anthropic-Ratelimit-Unified-7d-Utilization": "0.40",
+    "Anthropic-Ratelimit-Unified-7d-Status": "rejected",
+  };
+  const windows = claudeWindows(signals);
+  assert.deepEqual(windows.map(({label, left, limited}) => ({label, left, limited})), [{label:"5h", left:75, limited:false}, {label:"W", left:60, limited:true}]);
+  assert.equal(windows[0].resetsAt, "2030-01-01T00:00:00.000Z");
+  assert.equal(claudeWindows({}).length, 0);
+  assert.equal(claudeWindows({ "Anthropic-Ratelimit-Unified-5h-Utilization": "0" })[0].left, 100);
 });
 
 test("labels use the first two local characters without deduplication or reserving GO", () => {
@@ -120,6 +135,38 @@ test("with every account disabled the bar shows the nearest quota reset", () => 
     { account: "off@example.org", disabled: true, windows: [{ label: "5h", left: 40, resetsAt: "2030-01-01T02:00:00Z" }] },
   ] };
   assert.equal(compactLine({ enabled: false }, mixed, now), "ON 44:-:-");
+});
+
+test("Claude accounts share the bar and are named in the dashboard", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const accounts = { ok: true, accounts: [
+    { account: "codex@example.org", provider: "codex", windows: [{ label: "5h", left: 80 }, { label: "W", left: 55 }] },
+    { account: "mledin89@example.org", provider: "claude", windows: [
+      { label: "5h", left: 89, resetsAt: "2030-01-01T02:00:00Z" },
+      { label: "W", left: 98, resetsAt: "2030-01-04T00:00:00Z" },
+    ] },
+  ] };
+  assert.equal(compactLine({ enabled: false }, accounts, now), "CO 80:55:-  ML 89:98:-");
+  const rows = dashboardLines({ enabled: false }, accounts, undefined, now);
+  assert.ok(rows.includes("ML  mledin89@example.org  [active · Claude]"));
+  assert.ok(rows.includes("CO  codex@example.org  [active]"));
+  // A spent 5h window holds nothing shorter, so every interval still shows.
+  const held = { ok: true, accounts: [{ account: "mledin89@example.org", provider: "claude", windows: [
+    { label: "5h", left: 0, resetsAt: "2030-01-01T02:00:00Z" }, { label: "W", left: 98, resetsAt: "2030-01-04T00:00:00Z" },
+  ] }] };
+  assert.equal(compactLine({ enabled: false }, held, now), "ML 2h:98:-");
+  assert.ok(dashboardLines({ enabled: false }, held, undefined, now).some((line) => line.includes("W:98%")));
+});
+
+test("an all-disabled set reports the nearest Anthropic reset too", () => {
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const accounts = { ok: true, accounts: [
+    { account: "off@example.org", provider: "claude", disabled: true, source: "captured", signals: {
+      "Anthropic-Ratelimit-Unified-5h-Utilization": "0.50",
+      "Anthropic-Ratelimit-Unified-5h-Reset": String(Date.parse("2030-01-01T01:30:00Z") / 1000),
+    } },
+  ] };
+  assert.equal(compactLine({ enabled: false }, accounts, now), "CPA 1h30m");
 });
 
 test("separate row reserves only its horizontal padding", () => {

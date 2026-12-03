@@ -36,6 +36,24 @@ export function accountLabels(accounts) {
   return accounts.map((account) => account.account.split("@")[0].slice(0, 2).toUpperCase() || "?");
 }
 
+// Captured Claude quota lives in Anthropic-Ratelimit-Unified-* headers instead
+// of the Codex X-Codex-* ones.
+export function claudeWindows(signals = {}) {
+  return [["5h", "5h"], ["7d", "W"]].flatMap(([side, label]) => {
+    const prefix = `Anthropic-Ratelimit-Unified-${side}-`;
+    const utilization = signals[`${prefix}Utilization`];
+    if (utilization === undefined || utilization === null || String(utilization).trim() === "") return [];
+    const reset = Number(signals[`${prefix}Reset`]);
+    return [{ label, durationSeconds: side === "5h" ? 18000 : 604800, left: percentLeft(Number(utilization) * 100),
+      limited: String(signals[`${prefix}Status`] ?? "").toLowerCase() === "rejected",
+      resetsAt: Number.isFinite(reset) && reset > 0 ? new Date(reset * 1000).toISOString() : undefined }];
+  });
+}
+
+function capturedWindows(account) {
+  return account.provider === "claude" ? claudeWindows(account.signals) : codexWindows(account.signals);
+}
+
 export function goWindows(go) {
   return [["5h", go?.rolling], ["W", go?.weekly], ["M", go?.monthly]]
     .flatMap(([label, window]) => window ? [{ label, ...window }] : []);
@@ -119,7 +137,7 @@ function shortestValue(windows, now) {
 function nearestResetValue(accounts, now) {
   let soonest;
   for (const account of accounts) {
-    for (const window of account.windows ?? codexWindows(account.signals)) {
+    for (const window of account.windows ?? capturedWindows(account)) {
       const time = Date.parse(window.resetsAt);
       if (!Number.isFinite(time) || time <= now) continue;
       if (soonest === undefined || time < soonest) soonest = time;
@@ -140,7 +158,7 @@ export function compactGroups(go, cpa, short = false, now = Date.now()) {
     const active = cpa.accounts.filter((account) => !account.disabled);
     const labels = accountLabels(active);
     active.forEach((account, index) => {
-      const windows = account.windows ?? codexWindows(account.signals);
+      const windows = account.windows ?? capturedWindows(account);
       const unknown = Boolean(account.quotaError) && windows.length === 0;
       const text = short ? shortestValue(windows, now) : compactTriplet(windows, unknown, now);
       const fallback = account.source === "captured" && windows.length ? "~" : "";
@@ -215,7 +233,9 @@ function accountRestrictionLines(account, windows) {
     lines.push(`  Cause: ${cooldownCount} active cooldown${cooldownCount === 1 ? "" : "s"}${summary ? ` — ${summary}` : ""}.`);
   }
 
-  if (account.usageLimited && !hasZero && !hasInlineLimit) lines.push("  OpenAI reports a limit.");
+  // Codex accounts report through OpenAI, Claude accounts only when Anthropic
+  // says so; keep the wording tied to the source that answered.
+  if (account.usageLimited && !hasZero && !hasInlineLimit) lines.push(`  ${account.provider === "claude" ? "Anthropic" : "OpenAI"} reports a limit.`);
   return lines;
 }
 
@@ -271,9 +291,12 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
       const labels = accountLabels(cpa.accounts);
       cpa.accounts.forEach((account, index) => {
         const plan = account.plan ?? account.signals?.["X-Codex-Plan-Type"];
-        const state = account.disabled ? "disabled" : account.blocked ? "quota-blocked" : account.cooldowns || account.usageLimited ? "throttled" : account.status ?? "active";
-        lines.push("", `${labels[index]}  ${account.account}  [${state}${plan ? ` · ${plan}` : ""}]`);
-        const windows = account.windows ?? codexWindows(account.signals);
+        const state = account.disabled ? "disabled" : account.blocked ? "quota-blocked" : account.cooldowns || account.usageLimited ? "throttled" : account.status || "active";
+        // Claude and Codex accounts share one list; name the provider so the
+        // different plan-like tags cannot be mistaken for one source.
+        const tags = [state, plan, account.provider === "claude" ? "Claude" : undefined].filter(Boolean);
+        lines.push("", `${labels[index]}  ${account.account}  [${tags.join(" · ")}]`);
+        const windows = account.windows ?? capturedWindows(account);
         lines.push(...(windows.length ? [...windowLines(windows, detail), ...heldLines(windows)] : ["  Remaining quota unavailable — no usage windows returned"]));
         lines.push(...resetLines(account));
         lines.push(...accountRestrictionLines(account, windows));
@@ -285,7 +308,7 @@ export function dashboardLines(go, cpa, updatedAt, now = Date.now(), { refreshMs
       });
       if (!cpa.accounts.length) lines.push("  No accounts reported");
     }
-    if (cpa?.ok && cpa.accounts.some((account) => account.source === "captured" && (account.windows ?? codexWindows(account.signals)).length)) {
+    if (cpa?.ok && cpa.accounts.some((account) => account.source === "captured" && (account.windows ?? capturedWindows(account)).length)) {
       lines.push("", "~ marks a captured fallback that may be stale.");
     }
   }
