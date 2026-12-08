@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync, rmSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
+import { cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
 
 const fresh = () => {
   const directory = mkdtempSync(join(tmpdir(), "opencode-usage-cache-"));
@@ -84,11 +84,27 @@ test("exactly one process claims a cold refresh and stale locks expire", () => {
   rmSync(directory, { recursive: true, force: true });
 });
 
+test("the lock is observable so waiters can tell a holder from a stale file", () => {
+  const { directory, configPath: file } = fresh();
+  assert.equal(lockHeld(file), false);
+  const release = claimRefresh(file, 1_000);
+  assert.equal(lockHeld(file), true);
+  release();
+  assert.equal(lockHeld(file), false);
+  rmSync(directory, { recursive: true, force: true });
+});
+
 test("waiters pick up the snapshot the claiming process writes", async () => {
   const { directory, configPath: file } = fresh();
+  const release = claimRefresh(file, Date.now());
   const waiting = waitForSnapshot(file, Date.now(), 1_000, { go: true, cpa: false }, 2_000);
+  await new Promise((resolve) => setTimeout(resolve, 150));
   writeSnapshot(file, Date.now(), { go: goResult });
+  release();
   assert.deepEqual((await waiting).go, goResult);
-  assert.equal(await waitForSnapshot(file, Date.now(), 1_000, { go: true, cpa: true }, 150), undefined);
+  // Nobody holds the lock and nothing fresh was written: waiters give up at once.
+  const started = Date.now();
+  assert.equal(await waitForSnapshot(file, Date.now(), 1_000, { go: true, cpa: true }, 2_000), undefined);
+  assert.ok(Date.now() - started < 500, 'an idle lock is not waited on');
   rmSync(directory, { recursive: true, force: true });
 });

@@ -73,12 +73,22 @@ export function writeSnapshot(configPath, now, update) {
 }
 
 // A cold start has no snapshot for anyone, so a lock elects one process to pay
-// for the read while the others wait briefly for its result. A stale lock from
-// a killed process is taken over instead of blocking refreshes forever.
-export function claimRefresh(configPath, now, staleMs = 15_000) {
+// for the read while the others wait for its result. A stale lock from a
+// killed process is taken over instead of blocking refreshes forever.
+export function lockPath(configPath) {
   const file = cachePath(configPath);
-  if (!file) return undefined;
-  const lock = `${file}.lock`;
+  return file === undefined ? undefined : `${file}.lock`;
+}
+
+export function lockHeld(configPath) {
+  const lock = lockPath(configPath);
+  if (!lock) return false;
+  try { statSync(lock); return true; } catch { return false; }
+}
+
+export function claimRefresh(configPath, now, staleMs = 15_000) {
+  const lock = lockPath(configPath);
+  if (!lock) return undefined;
   const take = () => {
     try { writeFileSync(lock, String(now), { flag: "wx", mode: 0o600 }); return true; }
     catch { return false; }
@@ -94,11 +104,15 @@ export function claimRefresh(configPath, now, staleMs = 15_000) {
   return undefined;
 }
 
-export async function waitForSnapshot(configPath, now, cacheMs, sources, timeoutMs = 2500) {
+// Reading every account takes a few seconds, so waiting less than that makes
+// the wait pointless and each waiter reads on its own. Wait for the snapshot,
+// and give up early only when the holder finished without producing one.
+export async function waitForSnapshot(configPath, now, cacheMs, sources, timeoutMs = 10_000) {
   const deadline = now + timeoutMs;
   for (;;) {
     const snapshot = readSnapshot(configPath, Date.now(), cacheMs, sources);
     if (snapshot) return snapshot;
+    if (!lockHeld(configPath)) return undefined;
     if (Date.now() >= deadline) return undefined;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }

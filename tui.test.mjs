@@ -8,7 +8,7 @@ import vm from "node:vm";
 import * as model from "./model.js";
 import { compactPercentageParts, percentageParts } from "./colors.js";
 import { createCollectors } from "./collectors.js";
-import { cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
+import { cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
 import { configPath, validateConfig } from "./config.js";
 
 test("click and command open dashboard; back preserves session; refresh and cleanup work", async () => {
@@ -22,13 +22,16 @@ test("click and command open dashboard; back preserves session; refresh and clea
   let goUsed = 20;
   const context = vm.createContext({
     ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
-    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
     loadConfig: () => ({ config: validateConfig({ cacheMs: 0, opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
     createCollectors: (config) => createCollectors(config, { env: { OPENCODE_GO_API_KEY: 'fake-test-key', CLIPROXY_MANAGEMENT_PASSWORD: 'fake-test-key' }, fetch: (...args) => context.fetch(...args) }),
     jsx: (type, props) => ({ type, props }), For: 'For', Show: 'Show',
     useTerminalDimensions: () => () => ({ width: terminalWidth, height: 30 }),
     createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
     setInterval: () => ({ unref() {} }), clearInterval() {},
+    // A shared cache never delays the first read when the fixture opts out;
+    // keep the scheduler available for setups that do share.
+    setTimeout: (callback) => { callback(); return { unref() {} }; }, clearTimeout() {},
     fetch: async (url, options) => {
       // Never reach the real local broker from a fixture.
       if (url === 'http://127.0.0.1:4097/v1/openai/project-costs') throw new Error('network disabled for fixture');
@@ -143,7 +146,7 @@ test('project spend fetches only on open and manual refresh, never startup or ti
   let release;
   const context = vm.createContext({
     ...model, compactPercentageParts, percentageParts, Date, Promise,
-    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
     loadConfig: () => ({config:validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/v1/openai/project-costs'}})}),
     createCollectors: () => ({fetchGo:async () => ({enabled:false}),fetchClipProxy:async () => ({enabled:false}),fetchProjectCosts:() => {
       costCalls++;
@@ -152,6 +155,7 @@ test('project spend fetches only on open and manual refresh, never startup or ti
     jsx:(type,props) => ({type,props}), For:'For', useTerminalDimensions:() => () => ({width:100}),
     createSignal:(initial) => {let value=initial; return [() => value, next => {value=next;}];},
     setInterval:(callback) => {timer=callback; return {unref(){}};}, clearInterval(){},
+    setTimeout:(callback) => {callback(); return {unref(){}};}, clearTimeout(){},
   });
   const source = readFileSync(new URL('./tui.js', import.meta.url),'utf8')
     .replace(/^import\s+[\s\S]*?;\s*$/gm,'').replace('export default {','globalThis.plugin = {');
@@ -182,7 +186,7 @@ test('processes loading the plugin together share one quota read', async () => {
   let delay = 0;
   const context = vm.createContext({
     ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
-    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
     // The snapshot path is injected; validation stays the real one.
     loadConfig: () => ({ config: validateConfig({ cacheMs: 5000, opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
     createCollectors: () => ({
@@ -194,6 +198,7 @@ test('processes loading the plugin together share one quota read', async () => {
     useTerminalDimensions: () => () => ({ width: 100 }),
     createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
     setInterval: () => ({ unref() {} }), clearInterval() {},
+    setTimeout: (callback) => { callback(); return { unref() {} }; }, clearTimeout() {},
   });
   const source = readFileSync(new URL('./tui.js', import.meta.url), 'utf8')
     .replace(/^import\s+[\s\S]*?;\s*$/gm, '').replace('export default {', 'globalThis.plugin = {');
@@ -204,13 +209,14 @@ test('processes loading the plugin together share one quota read', async () => {
     theme: { text: { base: 'white', muted: 'gray' } },
     keymap: { layer: () => {} },
     ui: { slot: () => () => {}, router: { current: () => ({ type: 'home' }), navigate() {}, register: () => () => {} } },
-  });
+  }, { random: () => 0.5 });
   delay = 150;
   const first = setup();
   await new Promise((resolve) => setTimeout(resolve, 30));
   const others = [setup(), setup(), setup()];
-  await new Promise((resolve) => setTimeout(resolve, 400));
+  await new Promise((resolve) => setTimeout(resolve, 900));
   assert.equal(reads, 2, 'the first process reads Go and CLIProxyAPI once; the rest reuse its snapshot');
+  assert.equal(lockHeld(configFile), false, 'the claiming process releases the lock');
   const cached = readSnapshot(configFile, Date.now(), 5000, { go: true, cpa: true });
   assert.ok(cached, 'the snapshot is visible to later loads');
   assert.deepEqual(cached.go, { ok: true, rolling: { left: 80 } });
@@ -225,4 +231,35 @@ test('processes loading the plugin together share one quota read', async () => {
   assert.equal(reads, 4, 'an expired snapshot is refreshed instead of reused');
   [first, ...others, late].forEach((dispose) => dispose());
   rmSync(directory, { recursive: true, force: true });
+});
+
+test('a shared cache spreads each process start across the refresh interval', async () => {
+  const delays = [];
+  const reads = [];
+  const context = vm.createContext({
+    ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
+    cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot,
+    configPath: () => '/nonexistent/opencode-usage/config.json',
+    loadConfig: () => ({ config: validateConfig({ cacheMs: 30000, refreshMs: 60000, opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
+    createCollectors: () => ({
+      fetchGo: async () => { reads.push('go'); return { ok: true, rolling: { left: 80 } }; },
+      fetchClipProxy: async () => { reads.push('cpa'); return { ok: true, accounts: [] }; },
+      fetchProjectCosts: async () => ({ enabled: false }),
+    }),
+    jsx: (type, props) => ({ type, props }), For: 'For', Show: 'Show',
+    useTerminalDimensions: () => () => ({ width: 100 }),
+    createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
+    setInterval: () => ({ unref() {} }), clearInterval() {},
+    // Keep the scheduled first read, but never run it: the delay is what matters.
+    setTimeout: (callback, ms) => { delays.push(ms); return { unref() {} }; }, clearTimeout() {},
+  });
+  const source = readFileSync(new URL('./tui.js', import.meta.url), 'utf8')
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '').replace('export default {', 'globalThis.plugin = {');
+  vm.runInContext(source, context);
+  const ctx = { theme: { text: { base: 'white' } }, keymap: { layer: () => {} },
+    ui: { slot: () => () => {}, router: { current: () => ({ type: 'home' }), navigate() {}, register: () => () => {} } } };
+  context.plugin.setup(ctx, { random: () => 0.1 })();
+  context.plugin.setup(ctx, { random: () => 0.9 })();
+  assert.deepEqual(delays, [6000, 54000], 'each process starts at its own point in the interval');
+  assert.deepEqual(reads, [], 'nothing is read before the scheduled start');
 });

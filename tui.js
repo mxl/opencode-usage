@@ -12,7 +12,7 @@ const ROUTE = "opencode-usage.limits.dashboard";
 
 export default {
   id: "opencode-usage",
-  setup(ctx) {
+  setup(ctx, dependencies = {}) {
     const { config, error: configError } = loadConfig();
     const cacheFile = cachePath(configPath());
     const { fetchGo, fetchClipProxy, fetchProjectCosts } = createCollectors(config);
@@ -140,9 +140,17 @@ export default {
       slash: { name: "limits" }, run: open,
     }] }));
     const unmount = ctx.ui.slot({ append: "app", render });
-    void refresh();
-    const timer = setInterval(() => void refresh(), config.refreshMs);
-    timer.unref?.();
+    // Every OpenCode process starts at about the same time, so fixed intervals
+    // would wake together and collide on refreshes. A per-process delay spreads
+    // the first reads and keeps the phases apart afterwards.
+    const jitter = () => Math.floor(((dependencies.random ?? Math.random)()) * config.refreshMs);
+    let timer;
+    const start = () => {
+      timer = setInterval(() => void refresh(), config.refreshMs);
+      timer.unref?.();
+    };
+    if (config.cacheMs > 0) setTimeout(() => { if (!disposed) { void refresh(); start(); } }, jitter()).unref?.();
+    else { void refresh(); start(); }
     return () => {
       disposed = true;
       clearInterval(timer);
