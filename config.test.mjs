@@ -26,6 +26,17 @@ test("project costs require an explicit safe full endpoint and secret file", () 
   }
 });
 
+test("CLIProxyAPI providers are opt-in per source", () => {
+  // Codex stays on by default; Claude reads cost a request that can be rate-limited.
+  assert.deepEqual(validateConfig().cliproxyapi.providers, { codex: true, claude: false });
+  assert.deepEqual(validateConfig({cliproxyapi:{providers:{claude:true}}}).cliproxyapi.providers, { codex: true, claude: true });
+  assert.deepEqual(validateConfig({cliproxyapi:{providers:{codex:false}}}).cliproxyapi.providers, { codex: false, claude: false });
+  assert.deepEqual(validateConfig({cliproxyapi:{providers:{}}}).cliproxyapi.providers, { codex: true, claude: false });
+  for (const providers of [null, 'codex', {codex:'yes'}, {claude:1}]) {
+    assert.throws(() => validateConfig({cliproxyapi:{providers}}));
+  }
+});
+
 test("credentials prefer environment, then only an explicit file", () => {
   let reads = 0;
   const deps = { env: {KEY:' env-key '}, home:'/synthetic-home', readFile(path) { reads++; assert.equal(path, '/synthetic-home/key'); return ' file-key\n'; } };

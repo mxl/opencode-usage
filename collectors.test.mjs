@@ -169,7 +169,7 @@ test("CPA serves Codex and Claude accounts from their own quota endpoints", asyn
     {provider:'gemini', account:'other@example.org', auth_index:'other-index'},
   ];
   const requests = [];
-  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}, cliproxyapi:{enabled:true, providers:{claude:true}}}), {env:credentials, fetch:async (url, options) => {
     // Never reach the real local broker from a fixture.
     if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     if (url.endsWith('/credentials')) return json({files});
@@ -197,11 +197,28 @@ test("CPA serves Codex and Claude accounts from their own quota endpoints", asyn
   assert.ok(rows.some(line => line.includes('CO  codex@example.org  [active]')));
 });
 
+test("an unrequested Claude account is neither read nor displayed", async () => {
+  const files = [
+    {provider:'claude', account:'claude@example.org', auth_index:'claude-index'},
+    {provider:'codex', account:'codex@example.org', auth_index:'codex-index'},
+  ];
+  const urls = [];
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    if (url.endsWith('/credentials')) return json({files});
+    urls.push(JSON.parse(options.body).url);
+    return json({status_code:200,body:{rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:20}}}});
+  }});
+  const result = await c.fetchClipProxy();
+  assert.deepEqual(result.accounts.map(account => account.account), ['codex@example.org']);
+  assert.deepEqual(urls, ['https://chatgpt.com/backend-api/wham/usage'], 'no Anthropic read is sent');
+  assert.ok(!dashboardLines({enabled:false}, result).some(line => line.includes('claude@example.org')));
+});
+
 test("a Claude account without a live read keeps its captured Anthropic windows", async () => {
   const files = [{provider:'claude', account:'claude@example.org', auth_index:'claude-index', quota:{observed_at:'2030-01-01T00:00:00Z',signals:{
     'Anthropic-Ratelimit-Unified-5h-Utilization':'0.25','Anthropic-Ratelimit-Unified-5h-Reset':'1893456000',
     'Anthropic-Ratelimit-Unified-7d-Utilization':'0.40'}}}];
-  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}, cliproxyapi:{enabled:true, providers:{claude:true}}}), {env:credentials, fetch:async (url, options) => {
     // Never reach the real local broker from a fixture.
     if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     if (url.endsWith('/credentials')) return json({files});

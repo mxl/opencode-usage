@@ -30,7 +30,14 @@ export function validateConfig(input = {}) {
     return { enabled: value.enabled ?? false, ...(value[fileKey] ? { [fileKey]: value[fileKey] } : {}) };
   };
   const opencodeGo = source("opencodeGo", "apiKeyFile");
+  // Providers are opt-in: an operator with a Codex-only server should not pay
+  // for reads that can only fail (for example when Anthropic rate-limits them).
   const cliproxyapi = source("cliproxyapi", "managementPasswordFile");
+  const providers = input.cliproxyapi?.providers;
+  const strict = (value) => value === undefined || typeof value === "boolean";
+  if (providers !== undefined && (providers === null || typeof providers !== "object" || Array.isArray(providers) ||
+      !strict(providers.codex) || !strict(providers.claude))) throw new Error("Invalid cliproxyapi providers");
+  cliproxyapi.providers = { codex: providers?.codex ?? true, claude: providers?.claude ?? false };
   const baseUrl = input.cliproxyapi?.baseUrl === undefined ? "http://127.0.0.1:4003" : input.cliproxyapi.baseUrl;
   let url;
   try { url = new URL(baseUrl); } catch { throw new Error("Invalid cliproxyapi baseUrl"); }

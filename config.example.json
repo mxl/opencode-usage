@@ -3,6 +3,6 @@
   "cacheMs": 30000,
   "timeoutMs": 8000,
   "opencodeGo": { "enabled": false },
-  "cliproxyapi": { "enabled": false, "baseUrl": "http://127.0.0.1:4003" },
+  "cliproxyapi": { "enabled": false, "baseUrl": "http://127.0.0.1:4003", "providers": { "codex": true, "claude": false } },
   "openaiProjectCosts": { "enabled": false, "endpoint": "http://127.0.0.1:4097/v1/openai/project-costs" }
 }

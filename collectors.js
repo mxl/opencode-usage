@@ -63,10 +63,12 @@ export function createCollectors(config, dependencies = {}) {
       if (result.error) return { ok: false, error: result.error };
       if (!Array.isArray(result.body?.files)) return { ok: false, error: "no account data" };
       // Disabled credentials keep their limits worth watching: the dashboard
-      // lists every Codex and Claude account, and CLIProxyAPI still answers
+      // lists every enabled provider's account, and CLIProxyAPI still answers
       // quota reads addressed to a specific auth index. The bar filters
       // disabled accounts out later.
-      const files = result.body.files.filter((file) => file && ["codex", "claude"].includes(file.provider ?? file.type));
+      const wanted = Object.entries(config.cliproxyapi.providers ?? { codex: true, claude: false })
+        .filter(([, enabled]) => enabled).map(([provider]) => provider);
+      const files = result.body.files.filter((file) => file && wanted.includes(file.provider ?? file.type));
       const accounts = await mapAccounts(files, async (file) => {
         const provider = file.provider ?? file.type;
         const account = {

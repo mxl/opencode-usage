@@ -103,7 +103,7 @@ The bar occupies its own row below OpenCode's status on home and session screens
 - `~` marks captured-header fallback quota, which may be stale. The dashboard shows its observation time when available and reports live-read failures. Quota blocks appear in account status; rate-limited windows, relevant cooldowns and resets appear alongside the remaining quota.
 - Banked manual reset credits appear under an account as `Resets: 3 available · 0 usable now` — the first number is what the account has accumulated, the second how many can be spent right now. The line is omitted when nothing is banked. Credits come from the live Codex usage response only, so captured-header accounts and Claude accounts do not show them, and the plugin never spends one.
 - The bar lists only accounts CLIProxyAPI can currently route to. Disabled accounts are dashboard-only, marked `[disabled]` there. When every account is disabled the bar instead shows the time until the nearest quota reset, e.g. `CPA 1h11m`; `CPA off` appears only when no reset is known. The dashboard still reads and lists their limits.
-- CLIProxyAPI accounts from both providers share the list: Codex accounts and Anthropic (Claude) ones. Claude rows carry a `Claude` tag and report the shared 5h and weekly windows; the dashboard wording for an unspent-but-limited account names the provider that reported it.
+- CLIProxyAPI accounts from the enabled providers share the list: Codex accounts and, when `providers.claude` is on, Anthropic (Claude) ones. Claude rows carry a `Claude` tag and report the shared 5h and weekly windows; the dashboard wording for an unspent-but-limited account names the provider that reported it.
 - A reset marked `due` is not proof quota replenished; no inference is sent to test it.
 - Disabled sources are hidden, not shown as failures. With quota sources disabled the bar is a muted setup link; `/limits` also explains setup when every source is disabled.
 
@@ -111,7 +111,13 @@ The bar occupies its own row below OpenCode's status on home and session screens
 
 OpenCode Go reads `https://opencode.ai/zen/go/v1/usage` with its API key.
 
-CLIProxyAPI integration targets **v8 management endpoints**, not generic OpenAI-compatible proxies. It reads `GET /v8/management/credentials` and selects **every Codex and Claude account, including disabled ones**. Quota is read with `POST /v8/management/requests/api-call` containing a read-only **GET** addressed to the provider:
+CLIProxyAPI integration targets **v8 management endpoints**, not generic OpenAI-compatible proxies. It reads `GET /v8/management/credentials` and selects **every account of the enabled providers, including disabled ones**. Codex is read by default; Claude is opt-in through `cliproxyapi.providers`, because a server without Claude accounts should not pay for reads that can only fail:
+
+```json
+{ "cliproxyapi": { "enabled": true, "providers": { "codex": true, "claude": false } } }
+```
+
+Quota is read with `POST /v8/management/requests/api-call` containing a read-only **GET** addressed to the provider:
 
 - Codex: `https://chatgpt.com/backend-api/wham/usage`, with the literal `Bearer $TOKEN$` placeholder resolved by CLIProxyAPI, the selected auth index and an optional account ID.
 - Claude: `https://api.anthropic.com/api/oauth/usage`, using the same placeholder, the OAuth beta marker and the auth index; the body's `five_hour` and `seven_day` windows become the `5h` and `W` positions. Per-model weekly windows are not shown.
