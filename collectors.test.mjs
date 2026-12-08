@@ -10,6 +10,7 @@ import { validateConfig } from "./config.js";
 import { compactLine, dashboardLines } from "./model.js";
 
 const json = (body) => ({ ok:true, json:async () => body });
+
 const credentials = {OPENCODE_GO_API_KEY:'synthetic-go-key', CLIPROXY_MANAGEMENT_PASSWORD:'synthetic-cpa-key'};
 const enabled = (input = {}) => validateConfig({opencodeGo:{enabled:true}, cliproxyapi:{enabled:true}, ...input});
 
@@ -76,6 +77,8 @@ test("CPA skips unsupported providers, uses fixed quota GET placeholders, bounds
   const files = Array.from({length:9}, (_,i) => ({provider:'codex', account:`test${i}@example.org`, auth_index:String(i), quota:{signals:{'X-Codex-Primary-Window-Minutes':300,'X-Codex-Primary-Used-Percent':40}}}));
   files.push({provider:'other',account:'other@example.org'});
   const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    // Never reach the real local broker from a fixture.
+    if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     assert.equal(options.redirect, 'error');
     assert.equal(options.headers.authorization, 'Bearer synthetic-cpa-key');
     if (url.endsWith('/credentials')) { assert.equal(options.method, undefined); return json({files}); }
@@ -133,6 +136,8 @@ test("CPA includes disabled accounts and still reads their quota", async () => {
   ];
   const calls = [];
   const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    // Never reach the real local broker from a fixture.
+    if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     if (url.endsWith('/credentials')) return json({files});
     calls.push(JSON.parse(options.body).authIndex);
     return json({status_code:200,body:{plan_type:'plus',rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:20}}}});
@@ -165,6 +170,8 @@ test("CPA serves Codex and Claude accounts from their own quota endpoints", asyn
   ];
   const requests = [];
   const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    // Never reach the real local broker from a fixture.
+    if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     if (url.endsWith('/credentials')) return json({files});
     const request = JSON.parse(options.body);
     requests.push(request);
@@ -195,6 +202,8 @@ test("a Claude account without a live read keeps its captured Anthropic windows"
     'Anthropic-Ratelimit-Unified-5h-Utilization':'0.25','Anthropic-Ratelimit-Unified-5h-Reset':'1893456000',
     'Anthropic-Ratelimit-Unified-7d-Utilization':'0.40'}}}];
   const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    // Never reach the real local broker from a fixture.
+    if (url === "http://127.0.0.1:4097/v1/openai/project-costs") throw new Error("network disabled for fixture");
     if (url.endsWith('/credentials')) return json({files});
     const request = JSON.parse(options.body);
     assert.equal(request.url, 'https://api.anthropic.com/api/oauth/usage');
@@ -250,7 +259,7 @@ test("project costs use configured read-only endpoint, coalesce and preserve onl
 });
 
 test("project cost source rejects missing credentials, malformed and non-current contracts", async () => {
-  const config = validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/costs'}});
+  const config = validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/v1/openai/project-costs'}});
   const now = Date.parse('2026-11-19T12:00:00Z');
   const valid = {amount:0,currency:'USD',periodStart:'2026-11-01T00:00:00Z',periodEnd:'2026-11-19T12:00:00Z',observedAt:'2026-11-19T12:00:00Z'};
   const missing = createCollectors(config,{env:{},fetch() {assert.fail('network');}});
@@ -264,7 +273,7 @@ test("project cost source rejects missing credentials, malformed and non-current
 });
 
 test("project costs accept signed amounts and tolerate bounded broker clock skew", async () => {
-  const config = validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/costs'}});
+  const config = validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/v1/openai/project-costs'}});
   const now = Date.parse('2026-11-19T12:00:00Z');
   const body = {amount:-0.25,currency:'USD',periodStart:'2026-11-01T00:00:00Z',periodEnd:'2026-11-19T12:04:00Z',observedAt:'2026-11-19T12:04:00Z'};
   const c = createCollectors(config,{now:() => now,env:{OPENAI_PROJECT_COSTS_TOKEN:'test'},fetch:async () => json(body)});

@@ -46,7 +46,10 @@ export function validateConfig(input = {}) {
         (url.protocol === "http:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname))) throw new Error("Invalid openaiProjectCosts endpoint");
     openaiProjectCosts.endpoint = endpoint;
   }
-  return { refreshMs: interval("refreshMs", 60_000, 1000, 86_400_000), timeoutMs: interval("timeoutMs", 8000, 1, 300_000), opencodeGo, cliproxyapi, openaiProjectCosts };
+  const closed = (value) => Number.isInteger(value) && value >= 0 && value <= 86_400_000;
+  const cacheMs = input.cacheMs === undefined ? 30_000 : input.cacheMs;
+  if (!closed(cacheMs)) throw new Error("Invalid cacheMs");
+  return { refreshMs: interval("refreshMs", 60_000, 1000, 86_400_000), cacheMs, timeoutMs: interval("timeoutMs", 8000, 1, 300_000), opencodeGo, cliproxyapi, openaiProjectCosts };
 }
 
 export function loadConfig({ env = process.env, home = homedir(), readFile = readFileSync } = {}) {

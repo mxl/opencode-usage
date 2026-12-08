@@ -4,7 +4,8 @@ import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, Show } from "solid-js";
 import { adaptiveGroups, dashboardLines, footerAvailableWidth } from "./model.js";
 import { compactPercentageParts, percentageParts } from "./colors.js";
-import { loadConfig } from "./config.js";
+import { cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
+import { configPath, loadConfig } from "./config.js";
 import { createCollectors } from "./collectors.js";
 
 const ROUTE = "opencode-usage.limits.dashboard";
@@ -13,6 +14,7 @@ export default {
   id: "opencode-usage",
   setup(ctx) {
     const { config, error: configError } = loadConfig();
+    const cacheFile = cachePath(configPath());
     const { fetchGo, fetchClipProxy, fetchProjectCosts } = createCollectors(config);
     const muted = ctx.theme.text.muted ?? ctx.theme.text.base;
     const colored = (text, compact = false) => (compact ? compactPercentageParts(text) : percentageParts(text)).map((part) =>
@@ -68,12 +70,39 @@ export default {
         },
       });
     };
+    const enabled = () => ({ go: config.opencodeGo.enabled, cpa: config.cliproxyapi.enabled });
+    // Sharing off (cacheMs 0) means every process reads on its own, including
+    // skipped writes, so nothing is left next to the configuration.
+    const shared = () => Number.isInteger(config.cacheMs) && config.cacheMs > 0;
+    const doRefresh = async (cached) => {
+      const sources = enabled();
+      const [go, cpa] = await Promise.all([
+        cached?.go !== undefined ? cached.go : fetchGo(),
+        cached?.cpa !== undefined ? cached.cpa : fetchClipProxy(),
+      ]);
+      const fresh = {};
+      if (sources.go && cached?.go === undefined) fresh.go = go;
+      if (sources.cpa && cached?.cpa === undefined) fresh.cpa = cpa;
+      if (shared() && (fresh.go !== undefined || fresh.cpa !== undefined)) writeSnapshot(cacheFile, Date.now(), fresh);
+      if (disposed) return;
+      setState({ ...state(), go, cpa, updatedAt: cached?.fetchedAt ?? Date.now() });
+    };
     const refresh = () => {
       if (pending) return pending;
-      pending = Promise.all([fetchGo(), fetchClipProxy()]).then(([go, cpa]) => {
-        if (disposed) return;
-        setState({ ...state(), go, cpa, updatedAt: Date.now() });
-      }).finally(() => { pending = undefined; });
+      pending = (async () => {
+        if (!shared()) return doRefresh(undefined);
+        // Reuse the shared snapshot when another OpenCode process already read
+        // it recently; only a missing or expired source costs a request.
+        let cached = readSnapshot(cacheFile, Date.now(), config.cacheMs, enabled());
+        if (!cached && config.opencodeGo.enabled && config.cliproxyapi.enabled) {
+          // Nobody has a usable snapshot: let one process refresh while the
+          // rest wait briefly for its result instead of all reading upstream.
+          const release = claimRefresh(cacheFile, Date.now());
+          if (release) { try { await doRefresh(cached); } finally { release(); } return; }
+          cached = await waitForSnapshot(cacheFile, Date.now(), config.cacheMs, enabled()) ?? cached;
+        }
+        await doRefresh(cached);
+      })().finally(() => { pending = undefined; });
       return pending;
     };
     const refreshCosts = () => fetchProjectCosts().then((costs) => {

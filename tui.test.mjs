@@ -1,11 +1,15 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import vm from "node:vm";
 import * as model from "./model.js";
 import { compactPercentageParts, percentageParts } from "./colors.js";
 import { createCollectors } from "./collectors.js";
-import { validateConfig } from "./config.js";
+import { cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
+import { configPath, validateConfig } from "./config.js";
 
 test("click and command open dashboard; back preserves session; refresh and cleanup work", async () => {
   const slots = [];
@@ -18,13 +22,16 @@ test("click and command open dashboard; back preserves session; refresh and clea
   let goUsed = 20;
   const context = vm.createContext({
     ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
-    loadConfig: () => ({ config: validateConfig({ opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
+    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    loadConfig: () => ({ config: validateConfig({ cacheMs: 0, opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
     createCollectors: (config) => createCollectors(config, { env: { OPENCODE_GO_API_KEY: 'fake-test-key', CLIPROXY_MANAGEMENT_PASSWORD: 'fake-test-key' }, fetch: (...args) => context.fetch(...args) }),
     jsx: (type, props) => ({ type, props }), For: 'For', Show: 'Show',
     useTerminalDimensions: () => () => ({ width: terminalWidth, height: 30 }),
     createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
     setInterval: () => ({ unref() {} }), clearInterval() {},
     fetch: async (url, options) => {
+      // Never reach the real local broker from a fixture.
+      if (url === 'http://127.0.0.1:4097/v1/openai/project-costs') throw new Error('network disabled for fixture');
       requests++;
       if (url.includes('/requests/api-call')) {
         const request = JSON.parse(options.body);
@@ -136,7 +143,8 @@ test('project spend fetches only on open and manual refresh, never startup or ti
   let release;
   const context = vm.createContext({
     ...model, compactPercentageParts, percentageParts, Date, Promise,
-    loadConfig: () => ({config:validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/costs'}})}),
+    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    loadConfig: () => ({config:validateConfig({openaiProjectCosts:{enabled:true,endpoint:'https://example.org/v1/openai/project-costs'}})}),
     createCollectors: () => ({fetchGo:async () => ({enabled:false}),fetchClipProxy:async () => ({enabled:false}),fetchProjectCosts:() => {
       costCalls++;
       return new Promise(resolve => { release = resolve; });
@@ -164,4 +172,57 @@ test('project spend fetches only on open and manual refresh, never startup or ti
   assert.equal(costCalls,2);
   release({ok:false,error:'request failed'});
   dispose();
+});
+
+test('processes loading the plugin together share one quota read', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'opencode-usage-tui-'));
+  const configFile = join(directory, 'opencode-usage', 'config.json');
+  mkdirSync(join(directory, 'opencode-usage'));
+  let reads = 0;
+  let delay = 0;
+  const context = vm.createContext({
+    ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
+    cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot, configPath,
+    // The snapshot path is injected; validation stays the real one.
+    loadConfig: () => ({ config: validateConfig({ cacheMs: 5000, opencodeGo: { enabled: true }, cliproxyapi: { enabled: true } }) }),
+    createCollectors: () => ({
+      fetchGo: async () => { reads++; await new Promise((resolve) => setTimeout(resolve, delay)); return { ok: true, rolling: { left: 80 } }; },
+      fetchClipProxy: async () => { reads++; await new Promise((resolve) => setTimeout(resolve, delay)); return { ok: true, accounts: [{ account: 'test@example.org', windows: [{ label: '5h', left: 40 }] }] }; },
+      fetchProjectCosts: async () => ({ enabled: false }),
+    }),
+    jsx: (type, props) => ({ type, props }), For: 'For', Show: 'Show',
+    useTerminalDimensions: () => () => ({ width: 100 }),
+    createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
+    setInterval: () => ({ unref() {} }), clearInterval() {},
+  });
+  const source = readFileSync(new URL('./tui.js', import.meta.url), 'utf8')
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '').replace('export default {', 'globalThis.plugin = {');
+  vm.runInContext(source, context);
+  // configPath is real; point the plugin's cache lookup at the temporary directory.
+  context.configPath = () => configFile;
+  const setup = () => context.plugin.setup({
+    theme: { text: { base: 'white', muted: 'gray' } },
+    keymap: { layer: () => {} },
+    ui: { slot: () => () => {}, router: { current: () => ({ type: 'home' }), navigate() {}, register: () => () => {} } },
+  });
+  delay = 150;
+  const first = setup();
+  await new Promise((resolve) => setTimeout(resolve, 30));
+  const others = [setup(), setup(), setup()];
+  await new Promise((resolve) => setTimeout(resolve, 400));
+  assert.equal(reads, 2, 'the first process reads Go and CLIProxyAPI once; the rest reuse its snapshot');
+  const cached = readSnapshot(configFile, Date.now(), 5000, { go: true, cpa: true });
+  assert.ok(cached, 'the snapshot is visible to later loads');
+  assert.deepEqual(cached.go, { ok: true, rolling: { left: 80 } });
+  // A load after the snapshot expires reads a fresh pair again.
+  delay = 0;
+  const cacheFile = cachePath(configFile);
+  const expired = JSON.parse(readFileSync(cacheFile, 'utf8'));
+  for (const key of Object.keys(expired)) expired[key] = { ...expired[key], at: Date.now() - 60_000 };
+  writeFileSync(cacheFile, JSON.stringify(expired));
+  const late = setup();
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.equal(reads, 4, 'an expired snapshot is refreshed instead of reused');
+  [first, ...others, late].forEach((dispose) => dispose());
+  rmSync(directory, { recursive: true, force: true });
 });

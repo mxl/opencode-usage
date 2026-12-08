@@ -5,6 +5,7 @@ import { configPath, expandHome, loadConfig, readCredential, validateConfig } fr
 test("configuration defaults, XDG and explicit tilde files", () => {
   const config = validateConfig();
   assert.equal(config.refreshMs, 60000);
+  assert.equal(config.cacheMs, 30000);
   assert.equal(config.timeoutMs, 8000);
   assert.equal(config.opencodeGo.enabled, false);
   assert.equal(config.cliproxyapi.enabled, false);
@@ -39,7 +40,7 @@ test("credentials prefer environment, then only an explicit file", () => {
 });
 
 test("validated settings and safe URL policy", () => {
-  for (const input of [null, [], {refreshMs:0}, {refreshMs:1.2}, {refreshMs:'60000'}, {timeoutMs:300001}, {opencodeGo:{enabled:'true'}}, {cliproxyapi:[]}, {opencodeGo:{apiKeyFile:'relative/key'}}, {cliproxyapi:{managementPasswordFile:42}}]) {
+  for (const input of [null, [], {refreshMs:0}, {refreshMs:1.2}, {refreshMs:'60000'}, {timeoutMs:300001}, {cacheMs:-1}, {cacheMs:1.5}, {cacheMs:'30000'}, {cacheMs:86400001}, {opencodeGo:{enabled:'true'}}, {cliproxyapi:[]}, {opencodeGo:{apiKeyFile:'relative/key'}}, {cliproxyapi:{managementPasswordFile:42}}]) {
     assert.throws(() => validateConfig(input));
   }
   for (const baseUrl of ['http://remote.example', 'https://user:secret@example.org', 'https://example.org?secret=x', 'https://example.org#fragment', 'file:///key', 'not-a-url']) {
@@ -49,6 +50,8 @@ test("validated settings and safe URL policy", () => {
     assert.equal(validateConfig({cliproxyapi:{baseUrl}}).cliproxyapi.baseUrl, baseUrl);
   }
   assert.equal(validateConfig({refreshMs:2000, timeoutMs:10}).refreshMs, 2000);
+  assert.equal(validateConfig({cacheMs:0}).cacheMs, 0, "zero disables sharing and falls back to per-process reads");
+  assert.equal(validateConfig({cacheMs:86400000}).cacheMs, 86400000);
 });
 
 test("load config handles missing, unreadable, malformed and invalid files without leaking input", () => {

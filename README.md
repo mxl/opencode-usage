@@ -32,6 +32,7 @@ Start with [config.example.json](config.example.json). Enable only the sources y
 ```json
 {
   "refreshMs": 60000,
+  "cacheMs": 30000,
   "timeoutMs": 8000,
   "opencodeGo": { "enabled": true },
   "cliproxyapi": { "enabled": true, "baseUrl": "http://127.0.0.1:4003" }
@@ -63,7 +64,13 @@ Alternatively configure explicit secret files containing only their raw credenti
 
 Use restrictive permissions, for example `chmod 600` on secret files. Explicit files follow symlinks; file ownership, permissions and symlink targets are the operator's responsibility. Nonempty environment credentials take precedence over files. Empty/whitespace environment values fall back to the explicitly configured file. Only absolute paths or `~/` paths are accepted; `~` expansion uses the current user's home. There is **no implicit secret-file search, .env loading, shell expansion, or credential discovery**. Files are never read for disabled sources. Keep credentials out of version control.
 
-`refreshMs` defaults to 60000 (integer, 1000–86400000); `timeoutMs` defaults to 8000 (integer, 1–300000), applied per HTTP request. At most four account reads run concurrently. Repeated refreshes coalesce. Configuration is loaded at startup; credentials are read on refresh. Use HTTPS for remote CLIProxyAPI servers; plain HTTP is allowed only for localhost, 127.0.0.1 or ::1. URLs cannot embed credentials, queries or fragments. Authenticated requests reject redirects.
+`refreshMs` defaults to 60000 (integer, 1000–86400000); `cacheMs` defaults to 30000 (integer, 0–86400000, 0 disables sharing); `timeoutMs` defaults to 8000 (integer, 1–300000), applied per HTTP request. At most four account reads run concurrently. Repeated refreshes coalesce. Configuration is loaded at startup; credentials are read on refresh. Use HTTPS for remote CLIProxyAPI servers; plain HTTP is allowed only for localhost, 127.0.0.1 or ::1. URLs cannot embed credentials, queries or fragments. Authenticated requests reject redirects.
+
+### Sharing one read across OpenCode processes
+
+Every OpenCode process that loads the plugin would otherwise poll on its own timer, so a laptop with dozens of running sessions multiplies the quota requests. With `cacheMs` above zero, successful Go and CLIProxyAPI reads are written to `limits.json` next to `config.json`, and every other process reuses that snapshot until it is older than `cacheMs`. A cold start elects one process through a short-lived `limits.json.lock` (stale after 15 seconds) while the others wait up to 2.5 seconds for its result. Failures are never written, so they are retried on the next refresh instead of being spread.
+
+The snapshot holds only what the dashboard displays — percentages, resets, account labels and statuses — with mode `0600`, is written atomically, and is replaced on each successful read. It may lag the true quota by up to `cacheMs`, which is why the default (30 seconds) stays well inside one refresh. Set `"cacheMs": 0` to keep every process independent; delete `limits.json` to force a shared refresh.
 
 ### OpenAI project spend (optional)
 
