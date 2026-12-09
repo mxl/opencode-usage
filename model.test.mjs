@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { accountLabels, adaptiveGroups, claudeWindows, codexWindows, compactLine, countdown, dashboardLines, footerAvailableWidth, percentLeft } from "./model.js";
+import {
+  accountLabels, adaptiveGroups, claudeWindows, codexWindows, compactLine, countdown, CREDIT_LABEL, dashboardLines,
+  footerAvailableWidth, percentLeft, resetActions, resetNoticeText, resetPanelRows,
+} from "./model.js";
 
 const signals = {
   "X-Codex-Primary-Window-Minutes": "300",
@@ -329,4 +332,59 @@ test("the percent sign is dashboard-only", () => {
   assert.ok(!compactLine(go, cpa).includes("%"));
   assert.ok(dashboardLines(go, cpa).some((line) => line.includes("5h:18%")));
   assert.ok(dashboardLines(go, cpa).some((line) => line.includes("GO")) && dashboardLines(go, cpa).some((line) => line.includes("5h:14%")));
+});
+
+test("only an account with a banked reset offers a reset button", () => {
+  const accounts = [
+    { account: 'rich@example.org', authIndex: 'rich', resets: { available: 2, applicable: 0 } },
+    { account: 'pending@example.org', authIndex: 'pending', resets: { available: 1 } },
+    { account: 'none@example.org', authIndex: 'none', resets: { available: 0, applicable: 0 } },
+    { account: 'unknown@example.org', authIndex: 'unknown' },
+    { account: 'noindex@example.org', resets: { available: 1 } },
+  ];
+  assert.deepEqual(resetActions(accounts).map(({ authIndex, label }) => ({ authIndex, label })), [
+    { authIndex: 'rich', label: CREDIT_LABEL },
+    { authIndex: 'pending', label: CREDIT_LABEL },
+  ]);
+  assert.deepEqual(resetActions(undefined), []);
+});
+
+test("the reset panel lists each credit with its own clickable row", () => {
+  const now = Date.parse('2030-01-01T00:00:00Z');
+  const rows = resetPanelRows({ ok: true, entries: [
+    { label: 'rich@example.org', authIndex: 'rich', credits: [
+      { id: 'credit-1', title: 'Full reset', expiresAt: '2030-01-20T00:00:00Z' },
+      { id: 'credit-2', title: 'Full reset', expiresAt: '2029-12-31T00:00:00Z' },
+    ] },
+    { label: 'broken@example.org', authIndex: 'broken', error: 'request failed', credits: [] },
+    { label: 'empty@example.org', authIndex: 'empty', credits: [] },
+  ] }, undefined, now);
+  const text = rows.map((row) => row.text);
+  assert.ok(text.includes('  rich@example.org — 2 resets available'));
+  assert.ok(text.includes('  broken@example.org — reset list unavailable: request failed'));
+  assert.ok(text.includes('  empty@example.org — no resets available'));
+  assert.ok(text.includes(`    ${CREDIT_LABEL} Full reset · expires in 19d  rich@example.org`));
+  assert.ok(text.includes(`    ${CREDIT_LABEL} Full reset · expired  rich@example.org`), 'an expired credit is named, not given a fake wait');
+  assert.deepEqual(rows.filter((row) => row.action).map((row) => row.action), [
+    { type: 'redeem', authIndex: 'rich', creditID: 'credit-1', account: 'rich@example.org', title: 'Full reset' },
+    { type: 'redeem', authIndex: 'rich', creditID: 'credit-2', account: 'rich@example.org', title: 'Full reset' },
+  ], 'the click carries the exact credit id and its credential');
+  assert.ok(text.some((line) => line.includes('Loading available resets…')) === false);
+  assert.ok(resetPanelRows(undefined).some((row) => row.text === 'Loading available resets…'));
+  assert.ok(resetPanelRows({ ok: false, error: 'request failed' }).some((row) => row.text === 'Unavailable: request failed'));
+  assert.ok(resetPanelRows({ ok: true, entries: [] }).some((row) => row.text === 'No Codex accounts reported'));
+  assert.ok(text.some((line) => line.includes('permanent')));
+});
+
+test("reset notices and refusals are worded without inventing a success", () => {
+  assert.ok(resetPanelRows({ ok: true, entries: [] }, { kind: 'info', text: 'reset applied to 1 window on rich@example.org' })
+    .some((row) => row.text.startsWith('✓ reset applied to 1 window')));
+  assert.ok(resetPanelRows({ ok: true, entries: [] }, { kind: 'error', text: 'x' }).some((row) => row.text.startsWith('! ')));
+  assert.equal(resetNoticeText({ ok: true, windows: 2 }, 'rich@example.org'), 'reset applied to 2 windows on rich@example.org · refreshing quota');
+  assert.equal(resetNoticeText({ ok: true }), 'reset applied · refreshing quota');
+  assert.equal(resetNoticeText({ ok: false, code: 'noCredit' }, 'rich@example.org'), 'that reset is no longer available');
+  assert.equal(resetNoticeText({ ok: false, code: 'alreadyRedeemed' }), 'that reset was already used');
+  assert.equal(resetNoticeText({ ok: false, code: 'somethingNew' }), 'reset refused (somethingNew)');
+  assert.equal(resetNoticeText({ ok: false, error: 'request failed' }), 'reset failed: request failed');
+  assert.equal(resetNoticeText(undefined), 'reset refused (unknown)');
 });

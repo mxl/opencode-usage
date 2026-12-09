@@ -8,7 +8,10 @@ export function displayText(value) {
     .slice(0, 256).trim();
 }
 import { percentLeft } from "./model.js";
-import { claudeQuotaRequest, parseClaudeUsageResponse, parseUsageResponse, quotaRequest } from "./quota.js";
+import {
+  claudeQuotaRequest, consumeResetRequest, parseClaudeUsageResponse, parseConsumeResetResponse,
+  parseResetCreditsResponse, parseUsageResponse, quotaRequest, resetCreditsRequest,
+} from "./quota.js";
 
 // Errors from fetch, response bodies, JSON parsing and file reads may contain
 // secrets. Only locally generated, bounded error categories leave collectors.
@@ -32,10 +35,25 @@ async function mapAccounts(files, collect) {
 export function createCollectors(config, dependencies = {}) {
   const fetcher = dependencies.fetch ?? globalThis.fetch;
   const credential = (key, file) => readCredential(key, file, dependencies);
+  const redeemRequestID = dependencies.uuid ?? (() => globalThis.crypto.randomUUID());
   async function getJSON(url, headers, options = {}) {
     const response = await fetcher(url, { ...options, headers, redirect: "error", signal: AbortSignal.timeout(config.timeoutMs) });
     if (!response.ok) return { error: `HTTP ${Number.isInteger(response.status) ? response.status : "error"}` };
     return { body: await response.json() };
+  }
+  // Management access is needed by both a source read and a deliberate reset,
+  // so it is resolved per call rather than captured at startup.
+  function management() {
+    if (!config.cliproxyapi.enabled) return undefined;
+    const password = credential("CLIPROXY_MANAGEMENT_PASSWORD", config.cliproxyapi.managementPasswordFile);
+    return password ? { password, base: config.cliproxyapi.baseUrl } : undefined;
+  }
+  async function apiCall(access, request) {
+    const response = await getJSON(`${access.base}/v8/management/requests/api-call`, {
+      authorization: `Bearer ${access.password}`, "Content-Type": "application/json",
+    }, { method: "POST", body: JSON.stringify(request) });
+    if (response.error) throw new Error(response.error);
+    return response.body;
   }
   async function fetchGo() {
     if (!config.opencodeGo.enabled) return { enabled: false };
@@ -55,11 +73,11 @@ export function createCollectors(config, dependencies = {}) {
   }
   async function fetchClipProxy() {
     if (!config.cliproxyapi.enabled) return { enabled: false };
-    const password = credential("CLIPROXY_MANAGEMENT_PASSWORD", config.cliproxyapi.managementPasswordFile);
-    if (!password) return { ok: false, error: "missing management password" };
-    const base = config.cliproxyapi.baseUrl;
+    const access = management();
+    if (!access) return { ok: false, error: "missing management password" };
+    const { base } = access;
     try {
-      const result = await getJSON(`${base}/v8/management/credentials`, { authorization: `Bearer ${password}` });
+      const result = await getJSON(`${base}/v8/management/credentials`, { authorization: `Bearer ${access.password}` });
       if (result.error) return { ok: false, error: result.error };
       if (!Array.isArray(result.body?.files)) return { ok: false, error: "no account data" };
       // Disabled credentials keep their limits worth watching: the dashboard
@@ -73,6 +91,8 @@ export function createCollectors(config, dependencies = {}) {
         const provider = file.provider ?? file.type;
         const account = {
           account: displayText(file.account ?? file.email ?? file.name ?? "?") || "?", provider,
+          // Kept so a later reset can address this credential again; never shown.
+          authIndex: file.auth_index ?? file.authIndex,
           status: displayText(file.status),
           disabled: Boolean(file.disabled), blocked: Boolean(file.quota_blocked),
           cooldowns: Array.isArray(file.cooldowns) ? file.cooldowns.length : 0,
@@ -81,16 +101,54 @@ export function createCollectors(config, dependencies = {}) {
           source: "captured", observedAt: file.quota?.observed_at,
         };
         try {
-          const response = await getJSON(`${base}/v8/management/requests/api-call`, {
-            authorization: `Bearer ${password}`, "Content-Type": "application/json",
-          }, { method: "POST", body: JSON.stringify(provider === "claude" ? claudeQuotaRequest(file) : quotaRequest(file)) });
-          if (response.error) return { ...account, quotaError: response.error };
-          const usage = provider === "claude" ? parseClaudeUsageResponse(response.body) : parseUsageResponse(response.body);
+          const usage = provider === "claude"
+            ? parseClaudeUsageResponse(await apiCall(access, claudeQuotaRequest(file)))
+            : parseUsageResponse(await apiCall(access, quotaRequest(file)));
           return { ...account, ...usage, plan: displayText(usage.plan), source: "live", observedAt: new Date().toISOString() };
         } catch (error) { return { ...account, quotaError: safeError(error) }; }
       });
       accounts.sort((a, b) => a.account.localeCompare(b.account));
       return { ok: true, accounts };
+    } catch (error) { return { ok: false, error: safeError(error) }; }
+  }
+  // Reset credits are spent deliberately, so they are listed only when the
+  // dashboard opens them and the selection is remembered for the click that
+  // follows. A read never spends anything.
+  let creditsPending;
+  function loadResetCredits(credentialFiles) {
+    if (creditsPending) return creditsPending;
+    creditsPending = (async () => {
+      const access = management();
+      if (!access) return { ok: false, error: "missing management password" };
+      const entries = await Promise.all(credentialFiles.map(async (file) => {
+        const where = { authIndex: file.auth_index ?? file.authIndex, label: displayText(file.account ?? file.email ?? "?") || "?" };
+        try { return { ...where, ...parseResetCreditsResponse(await apiCall(access, resetCreditsRequest(file))) }; }
+        catch (error) { return { ...where, error: safeError(error), credits: [] }; }
+      }));
+      return { ok: true, entries };
+    })().finally(() => { creditsPending = undefined; });
+    return creditsPending;
+  }
+  async function fetchResetCredits() {
+    if (!config.cliproxyapi.enabled) return { enabled: false };
+    const access = management();
+    if (!access) return { ok: false, error: "missing management password" };
+    try {
+      const result = await getJSON(`${access.base}/v8/management/credentials`, { authorization: `Bearer ${access.password}` });
+      if (result.error) return { ok: false, error: result.error };
+      const files = Array.isArray(result.body?.files) ? result.body.files.filter((file) => file && (file.provider ?? file.type) === "codex") : [];
+      return await loadResetCredits(files);
+    } catch (error) { return { ok: false, error: safeError(error) }; }
+  }
+  // Only an explicitly requested redemption reaches the provider. The caller
+  // supplies the credit id it displayed, so a stale list cannot pick another
+  // credit, and the idempotency key keeps a repeated click free.
+  async function redeemReset(authIndex, creditID) {
+    if (!config.cliproxyapi.enabled) return { ok: false, error: "CLIProxyAPI is disabled" };
+    const access = management();
+    if (!access) return { ok: false, error: "missing management password" };
+    try {
+      return parseConsumeResetResponse(await apiCall(access, consumeResetRequest({ auth_index: authIndex }, creditID, redeemRequestID())));
     } catch (error) { return { ok: false, error: safeError(error) }; }
   }
   let costPending;
@@ -132,5 +190,5 @@ export function createCollectors(config, dependencies = {}) {
     })().finally(() => { costPending = undefined; });
     return costPending;
   }
-  return { fetchGo, fetchClipProxy, fetchProjectCosts };
+  return { fetchGo, fetchClipProxy, fetchProjectCosts, fetchResetCredits, redeemReset };
 }

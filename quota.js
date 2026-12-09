@@ -83,17 +83,66 @@ export function parseUsageResponse(response, now = Date.now()) {
     } };
 }
 
-export function quotaRequest(file) {
+// Codex reports its plan quota, banked resets and credit gifts on the same
+// backend the Codex CLI uses; the browser user agent keeps sign-in requests
+// apart from the usage one.
+function codexRequest(file, url) {
   const authIndex = authIndexOf(file);
   const id = chatgptAccountId(file);
   return {
-    authIndex, method: "GET", url: "https://chatgpt.com/backend-api/wham/usage",
+    authIndex, method: "GET", url,
     header: {
       Authorization: "Bearer $TOKEN$", "Content-Type": "application/json",
       "User-Agent": "codex-tui/0.149.1 (Mac OS 26.5.2; arm64) iTerm.app/3.6.11 (codex-tui; 0.149.1)",
       ...(id ? { "Chatgpt-Account-Id": id } : {}),
     },
   };
+}
+
+export function quotaRequest(file) {
+  return codexRequest(file, "https://chatgpt.com/backend-api/wham/usage");
+}
+
+// The list behind "Resets: N available": one entry per banked reset, with the
+// credit id the redemption needs. Expired or spent entries are not counted.
+export function resetCreditsRequest(file) {
+  return codexRequest(file, "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits");
+}
+
+// Spending a credit is the one write Codex allows here. The redeem request id
+// makes a repeat of the same click a server-side no-op instead of a second
+// spend, so a retried request cannot cost two credits.
+export function consumeResetRequest(file, creditID, redeemRequestID) {
+  const request = codexRequest(file, "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume");
+  request.method = "POST";
+  request.data = JSON.stringify({ credit_id: creditID, redeem_request_id: redeemRequestID });
+  return request;
+}
+
+// Credits are identified by an id; a body without one cannot be spent safely.
+export function parseResetCreditsResponse(response) {
+  const code = Number(response?.status_code);
+  if (code < 200 || code >= 300 || !Number.isFinite(code)) throw new Error(`credits HTTP ${code || "unknown"}`);
+  const body = typeof response.body === "string" ? JSON.parse(response.body) : response.body;
+  if (!body || typeof body !== "object") throw new Error("credits unavailable");
+  const credits = (Array.isArray(body.credits) ? body.credits : []).flatMap((entry) => {
+    const id = typeof entry?.id === "string" ? entry.id.trim() : "";
+    if (!id || entry.status !== "available" || entry.is_supported_by_plan === false) return [];
+    return [{ id, title: entry.title, expiresAt: resetTime(entry.expires_at ?? entry.expiresAt) }];
+  });
+  return { credits };
+}
+
+// The endpoint answers 200 for refusals too, so the body decides. Readings come
+// from the Codex CLI; unknown codes are passed through as a bounded category.
+export function parseConsumeResetResponse(response) {
+  const code = Number(response?.status_code);
+  if (code < 200 || code >= 300 || !Number.isFinite(code)) throw new Error(`reset HTTP ${code || "unknown"}`);
+  const body = typeof response.body === "string" ? JSON.parse(response.body) : response.body;
+  if (!body || typeof body !== "object") throw new Error("reset unavailable");
+  if (body.code !== "reset") return { ok: false, code: String(body.code ?? "unknown").slice(0, 40) };
+  const windows = Number(body.windows_reset);
+  return { ok: true, windows: Number.isFinite(windows) && windows > 0 ? Math.trunc(windows) : undefined };
 }
 
 // Anthropic's OAuth usage endpoint reports used percentages per shared window;

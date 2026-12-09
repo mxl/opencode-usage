@@ -2,7 +2,7 @@
 import { jsx } from "@opentui/solid/jsx-runtime";
 import { useTerminalDimensions } from "@opentui/solid";
 import { createSignal, For, Show } from "solid-js";
-import { adaptiveGroups, dashboardLines, footerAvailableWidth } from "./model.js";
+import { adaptiveGroups, dashboardLines, footerAvailableWidth, resetActions, resetNoticeText, resetPanelRows } from "./model.js";
 import { compactPercentageParts, percentageParts } from "./colors.js";
 import { cachePath, claimRefresh, readSnapshot, waitForSnapshot, writeSnapshot } from "./cache.js";
 import { configPath, loadConfig } from "./config.js";
@@ -15,7 +15,7 @@ export default {
   setup(ctx, dependencies = {}) {
     const { config, error: configError } = loadConfig();
     const cacheFile = cachePath(configPath());
-    const { fetchGo, fetchClipProxy, fetchProjectCosts } = createCollectors(config);
+    const { fetchGo, fetchClipProxy, fetchProjectCosts, fetchResetCredits, redeemReset } = createCollectors(config);
     const muted = ctx.theme.text.muted ?? ctx.theme.text.base;
     const colored = (text, compact = false) => (compact ? compactPercentageParts(text) : percentageParts(text)).map((part) =>
       jsx("span", { ...(part.color ? { style: { fg: part.color } } : {}), children: part.text }));
@@ -23,15 +23,19 @@ export default {
       go: config.opencodeGo.enabled ? undefined : { enabled: false },
       cpa: config.cliproxyapi.enabled ? undefined : { enabled: false },
       costs: config.openaiProjectCosts.enabled ? { ok: false, error: "loading" } : { enabled: false },
+      view: "dashboard",
     });
     let disposed = false;
     let pending;
+    let resetsPending;
+    let redeemPending;
     let previousRoute;
     const close = () => ctx.ui.router.navigate(previousRoute ?? { type: "home" });
     const open = () => {
       const current = ctx.ui.router.current();
       if (current.type !== "plugin" || current.name !== ROUTE) previousRoute = { ...current };
       ctx.ui.router.navigate({ type: "plugin", name: ROUTE });
+      setState({ ...state(), view: "dashboard" });
       void refreshCosts();
     };
     const click = (action) => (event) => {
@@ -109,27 +113,88 @@ export default {
       if (!disposed) setState({ ...state(), costs });
     });
     const refreshDashboard = () => { void refresh(); void refreshCosts(); };
+    // The reset list is read only when the person opens it: it is a second
+    // request per account and most sessions never spend a reset.
+    const refreshResets = () => {
+      if (resetsPending) return resetsPending;
+      resetsPending = fetchResetCredits().then((resets) => {
+        if (!disposed) setState({ ...state(), resets });
+      }).finally(() => { resetsPending = undefined; });
+      return resetsPending;
+    };
+    const redeemCredit = (action) => {
+      if (redeemPending) return;
+      // Spending cannot be undone, so a click asks first. A dialog that cannot
+      // be shown (no host dialog) proceeds, because the click already said yes.
+      const confirmed = Promise.resolve(ctx.ui.dialog?.confirm({
+        title: "Use this reset?",
+        message: `Spend one "${action.title ?? "Full reset"}" on ${action.account}. ` +
+          "It reopens a spent window immediately and cannot be undone.",
+        label: "Use reset",
+      })).then((answer) => answer !== false, () => true);
+      redeemPending = confirmed.then(async (ok) => {
+        if (!ok || disposed) return;
+        const result = await redeemReset(action.authIndex, action.creditID);
+        if (disposed) return;
+        setState({ ...state(), resetNotice: { kind: result?.ok ? "info" : "error", text: resetNoticeText(result, action.account) } });
+        if (!result?.ok) return;
+        // The shared snapshot still holds the spent windows, so this one read
+        // is forced and its result replaces what every window shows.
+        await doRefresh(undefined);
+        await refreshResets();
+      }).finally(() => { redeemPending = undefined; });
+    };
+    const openResets = () => {
+      setState({ ...state(), view: "resets", resetNotice: undefined });
+      void refreshResets();
+    };
+    const showDashboard = () => setState({ ...state(), view: "dashboard" });
+    const back = () => (state().view === "resets" ? showDashboard() : close());
     const unregisterRoute = ctx.ui.router.register({
       name: ROUTE,
       render: () => {
+        // One layer for both views: the handlers read the view when the key is
+        // pressed, so switching does not need a second registration.
         ctx.keymap.layer(() => ({ commands: [
-          { bind: "escape", run: close },
-          { bind: "r", run: refreshDashboard },
+          { bind: "escape", run: back },
+          { bind: "r", run: () => (state().view === "resets" ? void refreshResets() : refreshDashboard()) },
         ] }));
+        const rows = () => {
+          const value = state();
+          if (value.view === "resets") return resetPanelRows(value.resets, value.resetNotice);
+          return dashboardLines(value.go, value.cpa, value.updatedAt, Date.now(), {
+            refreshMs: config.refreshMs, configError, costs: value.costs,
+          }).map((text) => ({ text }));
+        };
+        const actions = () => {
+          const value = state();
+          const items = [{ label: "[Esc] Back", run: back }];
+          if (value.view === "resets") items.push({ label: "[R] Refresh list", run: () => void refreshResets() });
+          else {
+            items.push({ label: "[R] Refresh", run: refreshDashboard });
+            const resets = resetActions(value.cpa?.accounts);
+            if (resets.length) items.push({ label: resets.length === 1 ? "Resets…" : `Resets (${resets.length})…`, run: openResets });
+          }
+          return items;
+        };
         return jsx("box", {
           flexDirection: "column", width: "100%", height: "100%", padding: 1,
           children: [
             jsx("text", { fg: ctx.theme.text.base, children: config.openaiProjectCosts.enabled ? "Limits — quota and project spend" : "Limits — remaining quota" }),
-            jsx("box", { flexDirection: "row", gap: 3, marginBottom: 1, children: [
-              jsx("text", { fg: muted, onMouseDown: click(close), children: "[Esc] Back" }),
-              jsx("text", { fg: muted, onMouseDown: click(refreshDashboard), children: "[R] Refresh" }),
-            ] }),
+            jsx("box", {
+              flexDirection: "row", gap: 3, marginBottom: 1,
+              children: jsx(For, {
+                get each() { return actions(); },
+                children: (action) => jsx("text", { fg: muted, onMouseDown: click(action.run), children: action.label }),
+              }),
+            }),
             jsx("scrollbox", { flexGrow: 1, children: jsx(For, {
-              get each() {
-                const value = state();
-                return dashboardLines(value.go, value.cpa, value.updatedAt, Date.now(), { refreshMs: config.refreshMs, configError, costs: value.costs });
-              },
-              children: (line) => jsx("text", { fg: ctx.theme.text.base, wrapMode: "word", children: colored(line || " ") }),
+              get each() { return rows(); },
+              children: (row) => jsx("text", {
+                fg: ctx.theme.text.base, wrapMode: "word", selectable: !row.action,
+                ...(row.action ? { onMouseDown: click(() => redeemCredit(row.action)) } : {}),
+                children: colored(row.text || " "),
+              }),
             }) }),
           ],
         });

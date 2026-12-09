@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { chatgptAccountId, claudeQuotaRequest, parseClaudeUsageResponse, parseUsageResponse, quotaRequest } from "./quota.js";
+import {
+  chatgptAccountId, claudeQuotaRequest, consumeResetRequest, parseClaudeUsageResponse, parseConsumeResetResponse,
+  parseResetCreditsResponse, parseUsageResponse, quotaRequest, resetCreditsRequest,
+} from "./quota.js";
 import { adaptiveGroups, compactLine, dashboardLines } from "./model.js";
 
 const envelope = (rate_limit) => ({ status_code: 200, body: JSON.stringify({ plan_type: 'plus', rate_limit }) });
@@ -134,4 +137,51 @@ test('fallback legend appears only for captured windows', () => {
   assert.ok(noWindows.includes('Live quota unavailable: usage HTTP 403'));
   assert.ok(!noWindows.includes('~ marks'));
   assert.ok(text({account:'old@example.org',source:'captured',windows:[{label:'5h'}]}).includes('~ marks'));
+});
+
+test('reset credits come from their own Codex endpoint and only spendable ones are listed', () => {
+  const listed = resetCreditsRequest({ auth_index: 'a', id_token: { chatgpt_account_id: 'acc' } });
+  assert.equal(listed.method, 'GET');
+  assert.equal(listed.url, 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits');
+  assert.equal(listed.authIndex, 'a');
+  assert.equal(listed.header.Authorization, 'Bearer $TOKEN$');
+  assert.equal(listed.header['Chatgpt-Account-Id'], 'acc');
+  assert.equal(quotaRequest({ auth_index: 'a' }).url, 'https://chatgpt.com/backend-api/wham/usage', 'the usage read is unchanged');
+  assert.throws(() => resetCreditsRequest({}), /missing auth index/);
+
+  const body = { available_count: 3, credits: [
+    { id: 'keep', title: 'Full reset', status: 'available', expires_at: '2030-01-01T00:00:00Z', is_supported_by_plan: true },
+    { id: 'redeemed', title: 'Full reset', status: 'redeemed', expires_at: '2030-01-01T00:00:00Z' },
+    { id: 'unsupported', title: 'Full reset', status: 'available', is_supported_by_plan: false },
+    { title: 'no id', status: 'available' },
+    { id: 'expiring', title: 'Full reset', status: 'available' },
+  ] };
+  const parsed = parseResetCreditsResponse({ status_code: 200, body: JSON.stringify(body) });
+  assert.deepEqual(parsed.credits.map(({ id, expiresAt }) => ({ id, expiresAt })), [
+    { id: 'keep', expiresAt: '2030-01-01T00:00:00.000Z' },
+    { id: 'expiring', expiresAt: undefined },
+  ]);
+  assert.throws(() => parseResetCreditsResponse({ status_code: 500, body: '{}' }), /credits HTTP 500/);
+  assert.throws(() => parseResetCreditsResponse({ status_code: 200, body: 'private' }));
+  assert.deepEqual(parseResetCreditsResponse({ status_code: 200, body: JSON.stringify({ available_count: 0 }) }).credits, []);
+});
+
+test('spending a reset is a POST that carries the clicked credit and an idempotency key', () => {
+  const request = consumeResetRequest({ auth_index: 'a' }, 'RateLimitResetCredit_1', 'redeem-1');
+  assert.equal(request.method, 'POST');
+  assert.equal(request.url, 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume');
+  assert.equal(request.authIndex, 'a');
+  assert.equal(request.header.Authorization, 'Bearer $TOKEN$');
+  assert.deepEqual(JSON.parse(request.data), { credit_id: 'RateLimitResetCredit_1', redeem_request_id: 'redeem-1' });
+});
+
+test('a reset is only counted as applied when the body says so', () => {
+  assert.deepEqual(parseConsumeResetResponse({ status_code: 200, body: JSON.stringify({ code: 'reset', credit: null, windows_reset: 2 }) }),
+    { ok: true, windows: 2 });
+  assert.deepEqual(parseConsumeResetResponse({ status_code: 200, body: '{"code":"reset","windows_reset":0}' }), { ok: true, windows: undefined });
+  for (const code of ['nothingToReset', 'noCredit', 'alreadyRedeemed']) {
+    assert.deepEqual(parseConsumeResetResponse({ status_code: 200, body: JSON.stringify({ code }) }), { ok: false, code });
+  }
+  assert.equal(parseConsumeResetResponse({ status_code: 200, body: '{"code":"somethingNew"}' }).ok, false);
+  assert.throws(() => parseConsumeResetResponse({ status_code: 400, body: '{}' }), /reset HTTP 400/);
 });

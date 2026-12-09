@@ -301,3 +301,59 @@ test("project costs accept signed amounts and tolerate bounded broker clock skew
   body.observedAt = body.periodEnd;
   assert.equal((await c.fetchProjectCosts()).error,'invalid cost response');
 });
+
+test("reset credits are listed lazily per Codex account and never read with a quota refresh", async () => {
+  const files = [
+    {provider:'codex', account:'rich@example.org', auth_index:'rich'},
+    {provider:'codex', account:'empty@example.org', auth_index:'empty'},
+    {provider:'claude', account:'claude@example.org', auth_index:'claude'},
+  ];
+  const calls = [];
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    const request = options.body ? JSON.parse(options.body) : undefined;
+    if (url.endsWith('/credentials')) return json({files});
+    calls.push(request);
+    if (request.url.endsWith('/rate-limit-reset-credits')) {
+      return json(request.authIndex === 'rich'
+        ? {status_code:200,body:{credits:[{id:'credit-1',title:'Full reset',status:'available'}]}}
+        : {status_code:200,body:{credits:[]}});
+    }
+    if (request.url.endsWith('/consume')) return json({status_code:200,body:{code:'reset',windows_reset:1}});
+    return json({status_code:200,body:{rate_limit:{primary_window:{limit_window_seconds:18000,used_percent:90}}}});
+  }, uuid:() => 'redeem-fixture'});
+  const cpa = await c.fetchClipProxy();
+  assert.deepEqual(calls.map(request => request.url), ['https://chatgpt.com/backend-api/wham/usage','https://chatgpt.com/backend-api/wham/usage'], 'a quota refresh reads no credit list');
+  assert.equal(cpa.accounts.find(account => account.account === 'rich@example.org').authIndex, 'rich',
+    'the credential index is kept for a later reset');
+  assert.ok(!JSON.stringify(cpa).includes('credit-1'));
+
+  const resets = await c.fetchResetCredits();
+  assert.equal(resets.ok, true);
+  assert.deepEqual(resets.entries.map(entry => [entry.label, entry.authIndex, entry.credits.length]), [
+    ['rich@example.org','rich',1], ['empty@example.org','empty',0],
+  ], 'only Codex accounts are asked: Claude has its own reset endpoint');
+  assert.ok(resets.entries[0].credits[0].id.startsWith('credit-'), 'the id reaches the click');
+
+  const spent = await c.redeemReset('rich', 'credit-1');
+  assert.deepEqual(spent, {ok:true, windows:1});
+  const consume = calls.at(-1);
+  assert.equal(consume.method, 'POST');
+  assert.equal(consume.url, 'https://chatgpt.com/backend-api/wham/rate-limit-reset-credits/consume');
+  assert.deepEqual(JSON.parse(consume.data), {credit_id:'credit-1', redeem_request_id:'redeem-fixture'});
+});
+
+test("a refused or failed reset is reported without leaking the response body", async () => {
+  const c = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async (url, options) => {
+    if (url.endsWith('/credentials')) return json({files:[{provider:'codex',account:'test@example.org',auth_index:'test'}]});
+    const request = JSON.parse(options.body);
+    if (request.authIndex === 'missing') return json({status_code:200,body:{code:'noCredit'}});
+    return json({status_code:200,body:{code:'reset',windows_reset:1}});
+  }});
+  assert.deepEqual(await c.redeemReset('missing', 'credit-1'), {ok:false, code:'noCredit'});
+  assert.equal((await c.redeemReset('test', 'credit-1')).ok, true);
+  const failing = createCollectors(enabled({opencodeGo:{enabled:false}}), {env:credentials, fetch:async () => { throw new Error('private-token-in-message'); }});
+  const failed = await failing.redeemReset('test', 'credit-1');
+  assert.equal(failed.ok, false);
+  assert.equal(failed.error, 'request failed');
+  assert.ok(!JSON.stringify(failed).includes('private-token'));
+});

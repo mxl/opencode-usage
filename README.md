@@ -2,7 +2,7 @@
 
 A clickable remaining-quota bar and `/limits` dashboard for the OpenCode TUI.
 OpenCode Go, CLIProxyAPI and OpenAI project spend are independent, optional sources; **all are disabled by default**.
-No inference requests, credential changes, quota-reset actions or account mutations are sent.
+No inference requests, credential changes or account mutations are sent; the only write is a reset credit you explicitly confirm in the dashboard.
 
 ## Local installation
 
@@ -101,7 +101,8 @@ The bar occupies its own row below OpenCode's status on home and session screens
 - `-` means absent/not reported or omitted while a longer limit holds the account; `?` means unknown or unavailable. An enabled source failure is shown without hiding other sources.
 - Each numeric value is independently colored: below 10% red, below 30% yellow, otherwise the theme's normal text color. Account labels remain neutral. No `!` restriction markers are appended.
 - `~` marks captured-header fallback quota, which may be stale. The dashboard shows its observation time when available and reports live-read failures. Quota blocks appear in account status; rate-limited windows, relevant cooldowns and resets appear alongside the remaining quota.
-- Banked manual reset credits appear under an account as `Resets: 3 available · 0 usable now` — the first number is what the account has accumulated, the second how many can be spent right now. The line is omitted when nothing is banked. Credits come from the live Codex usage response only, so captured-header accounts and Claude accounts do not show them, and the plugin never spends one.
+- Banked manual reset credits appear under an account as `Resets: 3 available · 0 usable now` — the first number is what the account has accumulated, the second how many can be spent right now. The line is omitted when nothing is banked. Credits come from the live Codex usage response only, so captured-header accounts and Claude accounts do not show them.
+- When an account has a banked reset, `/limits` adds a `Resets…` button. It opens a list of the individual credits that Codex reports — title and expiry — one clickable row each, and nothing is read until the button is pressed. A click spends exactly the credit shown in that row and then forces a fresh quota read; the button ignores further clicks while a spend is in flight. Spending is permanent, so a confirmation dialog has to be accepted first. Refusals (`nothingToReset`, `noCredit`, `alreadyRedeemed`) are reported on the panel and leave the list intact. The plugin never spends a reset on startup, refresh, or on its own.
 - The bar lists only accounts CLIProxyAPI can currently route to. Disabled accounts are dashboard-only, marked `[disabled]` there. When every account is disabled the bar instead shows the time until the nearest quota reset, e.g. `CPA 1h11m`; `CPA off` appears only when no reset is known. The dashboard still reads and lists their limits.
 - CLIProxyAPI accounts from the enabled providers share the list: Codex accounts and, when `providers.claude` is on, Anthropic (Claude) ones. Claude rows carry a `Claude` tag and report the shared 5h and weekly windows; the dashboard wording for an unspent-but-limited account names the provider that reported it.
 - A reset marked `due` is not proof quota replenished; no inference is sent to test it.
@@ -122,9 +123,11 @@ Quota is read with `POST /v8/management/requests/api-call` containing a read-onl
 - Codex: `https://chatgpt.com/backend-api/wham/usage`, with the literal `Bearer $TOKEN$` placeholder resolved by CLIProxyAPI, the selected auth index and an optional account ID.
 - Claude: `https://api.anthropic.com/api/oauth/usage`, using the same placeholder, the OAuth beta marker and the auth index; the body's `five_hour` and `seven_day` windows become the `5h` and `W` positions. Per-model weekly windows are not shown.
 
-Both POSTs are management read proxies, not inference or mutation calls. Other providers are not queried or displayed. CLIProxyAPI must expose these endpoints and allow the configured management password; an inference API key is not a management password. When a live read is unavailable, the plugin falls back to the captured `X-Codex-*` or `Anthropic-Ratelimit-Unified-*` signals in the credential list and marks them with `~`.
+Both POSTs are management read proxies, not inference or mutation calls. Other providers are not queried or displayed.
 
-Only read-only usage requests are implemented, but management credentials can confer broader server privileges. Prefer a trusted local server or protected HTTPS endpoint. Account identifiers and quota metadata are visible in the dashboard; do not share screenshots if they contain personal data. The plugin does not log tokens, response bodies or raw exception messages, and does not persist usage/account data. Server-returned account labels and metadata are displayed; treat your server as trusted. Errors are limited to sanitized categories and HTTP status codes.
+Manual resets are the one write this plugin can perform, and only when you click a credit row. Listing them is a read of `https://chatgpt.com/backend-api/wham/rate-limit-reset-credits`; spending one is a `POST` to `.../rate-limit-reset-credits/consume` carrying that credit's id and a per-click `redeem_request_id`, so a retried click cannot spend a second credit. Only Codex accounts have this endpoint. CLIProxyAPI must expose these endpoints and allow the configured management password; an inference API key is not a management password. When a live read is unavailable, the plugin falls back to the captured `X-Codex-*` or `Anthropic-Ratelimit-Unified-*` signals in the credential list and marks them with `~`.
+
+Quota reading is read-only; the only write is the reset you explicitly confirm in the dashboard. Management credentials still confer broader server privileges. Prefer a trusted local server or protected HTTPS endpoint. Account identifiers and quota metadata are visible in the dashboard; do not share screenshots if they contain personal data. The plugin does not log tokens, response bodies or raw exception messages, and does not persist usage/account data. Server-returned account labels and metadata are displayed; treat your server as trusted. Errors are limited to sanitized categories and HTTP status codes.
 
 ## Development
 

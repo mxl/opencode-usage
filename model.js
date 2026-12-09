@@ -214,6 +214,71 @@ function resetLines(account) {
   return [`  Resets: ${available} available${usable}`];
 }
 
+export const CREDIT_LABEL = "[Use reset…]";
+
+// Only an account with a banked reset can offer the button, and the button is
+// text because the dashboard is rendered line by line. The credential index is
+// what the click needs; it is never displayed.
+export function resetActions(accounts = []) {
+  return accounts.flatMap((account) => {
+    if (!Number.isInteger(account.resets?.available) || account.resets.available <= 0) return [];
+    if (typeof account.authIndex !== "string" || !account.authIndex.trim()) return [];
+    return [{ authIndex: account.authIndex, account: account.account, label: CREDIT_LABEL }];
+  });
+}
+
+const CONSUME_TEXT = {
+  nothingToReset: "this account has no spent window to reset right now",
+  noCredit: "that reset is no longer available",
+  alreadyRedeemed: "that reset was already used",
+};
+
+// The reset panel is its own view: it can fail to load without hiding the
+// limits it was opened from, and a failed spend leaves the list intact so the
+// person can pick another reset. Rows that can be clicked carry their action.
+export function resetPanelRows(resets, notice, now = Date.now()) {
+  const rows = (text, action) => ({ text, action });
+  const lines = [
+    rows(""), rows("Manual resets"),
+    rows("All percentages are remaining; a reset reopens one spent window on a Codex account."),
+  ];
+  if (notice?.kind === "info") lines.push(rows(`✓ ${notice.text}`));
+  if (notice?.kind === "error") lines.push(rows(`! ${notice.text}`));
+  if (!resets) lines.push(rows(""), rows("Loading available resets…"));
+  else if (!resets.ok) lines.push(rows(""), rows(`Unavailable: ${resets.error ?? "request failed"}`));
+  else if (!resets.entries.length) lines.push(rows(""), rows("No Codex accounts reported"));
+  else {
+    for (const entry of resets.entries) {
+      lines.push(rows(""));
+      const count = entry.credits.length;
+      lines.push(rows(entry.error
+        ? `  ${entry.label} — reset list unavailable: ${entry.error}`
+        : `  ${entry.label} — ${count ? `${count} reset${count === 1 ? "" : "s"} available` : "no resets available"}`));
+      for (const credit of entry.credits) {
+        // An expiry in the past is a credit the server still lists, so say so
+        // instead of inventing a wait for it.
+        const wait = countdown(credit.expiresAt, now);
+        const expires = wait === undefined ? "" : ` · ${wait === "due" ? "expired" : `expires in ${wait}`}`;
+        const title = credit.title || "Full reset";
+        lines.push(rows(`    ${CREDIT_LABEL} ${title}${expires}  ${entry.label}`, {
+          type: "redeem", authIndex: entry.authIndex, creditID: credit.id, account: entry.label, title,
+        }));
+      }
+    }
+  }
+  lines.push(rows(""), rows("[R] Refresh list   [Esc] Back"),
+    rows("Spending a reset is permanent and cannot be undone."));
+  return lines;
+}
+
+export function resetNoticeText(result, account) {
+  if (!result?.ok) {
+    if (result?.code) return CONSUME_TEXT[result.code] ?? `reset refused (${result.code})`;
+    return result?.error ? `reset failed: ${result.error}` : "reset refused (unknown)";
+  }
+  return `reset applied${result.windows ? ` to ${result.windows} window${result.windows === 1 ? "" : "s"}` : ""}${account ? ` on ${account}` : ""} · refreshing quota`;
+}
+
 function accountRestrictionLines(account, windows) {
   const lines = [];
   const hasZero = windows.some((window) => window.left === 0);

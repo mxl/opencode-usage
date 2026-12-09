@@ -131,7 +131,7 @@ test("click and command open dashboard; back preserves session; refresh and clea
   assert.equal(slots.length, slotCount, 'refreshing does not remount slots');
   assert.equal(text(), 'GO 9:-:-  OT 88:-:-  TE 5:-:-', 'mounted bar reflects fresh quota; wide terminal stays full');
   assert.equal(bar.props.children[0].props.children.find((span) => span.props.children === '9').props.style.fg, '#ff6b6b');
-  const rows = page.props.children[2].props.children.props.each;
+  const rows = page.props.children[2].props.children.props.each.map((row) => row.text);
   assert.ok(rows.some((row) => row.includes('test@example.org')));
   assert.ok(rows.some((row) => row.includes('5h:5%')));
   assert.ok(!rows.some((row) => row.includes('Source: live usage endpoint')));
@@ -262,4 +262,137 @@ test('a shared cache spreads each process start across the refresh interval', as
   context.plugin.setup(ctx, { random: () => 0.9 })();
   assert.deepEqual(delays, [6000, 54000], 'each process starts at its own point in the interval');
   assert.deepEqual(reads, [], 'nothing is read before the scheduled start');
+});
+
+test('the dashboard offers reset buttons only where credits exist and spends only the clicked one', async () => {
+  let routeDefinition;
+  const layers = [];
+  const calls = [];
+  let credits = [];
+  let consume;
+  let resets;
+  const context = vm.createContext({
+    ...model, compactPercentageParts, percentageParts, Date, Promise, AbortSignal, queueMicrotask,
+    cachePath, claimRefresh, lockHeld, readSnapshot, waitForSnapshot, writeSnapshot,
+    configPath: () => '/nonexistent/opencode-usage/config.json',
+    loadConfig: () => ({ config: validateConfig({ cacheMs: 0, opencodeGo: { enabled: false }, cliproxyapi: { enabled: true } }) }),
+    createCollectors: () => ({
+      fetchGo: async () => ({ enabled: false }),
+      fetchClipProxy: async () => {
+        calls.push('read');
+        return { ok: true, accounts: [
+          { account: 'rich@example.org', authIndex: 'rich', resets: { available: credits.length, applicable: 0 }, windows: [{ label: 'W', left: 0, resetsAt: '2030-01-01T00:00:00Z' }] },
+          { account: 'empty@example.org', authIndex: 'empty', resets: { available: 0, applicable: 0 }, windows: [{ label: '5h', left: 80 }] },
+        ] };
+      },
+      fetchProjectCosts: async () => ({ enabled: false }),
+      fetchResetCredits: async () => {
+        calls.push('credits');
+        return resets ?? { ok: true, entries: [{ label: 'rich@example.org', authIndex: 'rich', credits }] };
+      },
+      redeemReset: async (authIndex, creditID) => {
+        calls.push(`redeem:${authIndex}:${creditID}`);
+        await new Promise((resolve) => setImmediate(resolve));
+        return consume;
+      },
+    }),
+    // This fixture needs the rendered rows, not just the `each` accessor, so
+    // function components (For) are invoked and their children materialized.
+    jsx: (type, props) => (typeof type === 'function' ? type(props) : { type, props }),
+    For: (props) => ({ type: 'For', props: { items: props.each.map((item) => props.children(item)) } }),
+    Show: 'Show',
+    useTerminalDimensions: () => () => ({ width: 120 }),
+    createSignal: (initial) => { let value = initial; return [() => value, (next) => { value = next; }]; },
+    setInterval: () => ({ unref() {} }), clearInterval() {},
+    setTimeout: (callback) => { callback(); return { unref() {} }; }, clearTimeout() {},
+  });
+  const source = readFileSync(new URL('./tui.js', import.meta.url), 'utf8')
+    .replace(/^import\s+[\s\S]*?;\s*$/gm, '').replace('export default {', 'globalThis.plugin = {');
+  vm.runInContext(source, context);
+  const confirmations = [];
+  let confirmAnswer = true;
+  const dispose = context.plugin.setup({
+    theme: { text: { base: 'white', muted: 'gray' } }, keymap: { layer: (factory) => layers.push(factory()) },
+    ui: {
+      slot: () => () => {},
+      dialog: { confirm: async (options) => { confirmations.push(options); return confirmAnswer; } },
+      router: { current: () => ({ type: 'home' }), navigate() {}, register: (definition) => { routeDefinition = definition; return () => {}; } },
+    },
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+  const again = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const rendered = () => routeDefinition.render();
+  const collect = (node) => (node?.props?.items ?? node?.props?.each ?? []).map((item) => item.props ?? item);
+  // The view splits a row into colored spans; flatten them back to its text.
+  const plain = (children) => (Array.isArray(children) ? children : [children])
+    .map((child) => (child && typeof child === 'object' ? plain(child.props?.children ?? '') : child)).join('');
+  const toolbar = () => collect(rendered().props.children[1].props.children);
+  const label = (props) => plain(props.children);
+  const rows = () => collect(rendered().props.children[2].props.children);
+  const command = (bind) => layers.flatMap((layer) => layer.commands ?? []).filter((item) => item.bind === bind).at(-1).run;
+  const open = layers.flatMap((layer) => layer.commands ?? []).find((item) => item.slash?.name === 'limits').run;
+  const clickRow = (text) => () => rows().find((row) => plain(row.children).includes(text)).onMouseDown({ button: 0 });
+
+  await settle();
+
+  // The dashboard is the first view, so a credit query at load would show up
+  // here; give the initial read time to finish before claiming it did not.
+  await again();
+  assert.ok(!toolbar().some((node) => label(node).startsWith('Resets')), 'no banked credits means no reset entry point');
+  assert.ok(!calls.includes('credits'), 'the credit list is not read with the dashboard');
+
+  credits = [{ id: 'credit-1', title: 'Full reset', status: 'available' }, { id: 'credit-2', title: 'Full reset', status: 'available' }];
+  command('r')();
+  await again();
+  assert.ok(toolbar().some((node) => label(node) === 'Resets…'), 'a banked reset offers the panel');
+  assert.ok(!calls.includes('credits'), 'the button alone does not read the list');
+
+  const resetsButton = toolbar().find((props) => label(props) === 'Resets…');
+  resetsButton.onMouseDown({ button: 0 });
+  await settle();
+  assert.ok(calls.includes('credits'));
+  assert.ok(rows().some((row) => plain(row.children) === '  rich@example.org — 2 resets available'));
+  assert.ok(!toolbar().some((node) => label(node) === '[R] Refresh'), 'the reset view has its own toolbar');
+  assert.ok(toolbar().some((node) => label(node) === '[R] Refresh list'));
+
+  confirmAnswer = false;
+  clickRow('Full reset')();
+  await again();
+  assert.equal(calls.filter((call) => call.startsWith('redeem:')).length, 0, 'a declined confirmation spends nothing');
+  assert.equal(confirmations.length, 1);
+  assert.equal(confirmations[0].title, 'Use this reset?');
+  assert.ok(confirmations[0].message.includes('rich@example.org'));
+  assert.equal(confirmations[0].label, 'Use reset');
+
+  confirmAnswer = true;
+  consume = { ok: true, windows: 1 };
+  clickRow('Full reset')();
+  clickRow('Full reset')();
+  await again();
+  assert.deepEqual(calls.filter((call) => call.startsWith('redeem:')), ['redeem:rich:credit-1'], 'a second click while spending is ignored');
+  assert.ok(calls.includes('read'), 'a successful reset forces a fresh quota read');
+  assert.ok(rows().some((row) => plain(row.children).startsWith('✓ reset applied to 1 window on rich@example.org')));
+  assert.ok(rows().some((row) => plain(row.children) === '  rich@example.org — 2 resets available'), 'the list is re-read after a spend');
+
+  consume = { ok: false, code: 'noCredit' };
+  credits = [{ id: 'credit-2', title: 'Full reset', status: 'available' }];
+  command('r')();
+  await settle();
+  const before = calls.length;
+  clickRow('Full reset')();
+  await again();
+  assert.deepEqual(calls.slice(before).filter((call) => call.startsWith('redeem:')), ['redeem:rich:credit-2'], 'the click carries the row it displayed');
+  assert.ok(!calls.slice(before).includes('read'), 'a refusal leaves the quota as it was');
+  assert.ok(rows().some((row) => plain(row.children) === '! that reset is no longer available'));
+  assert.ok(rows().some((row) => plain(row.children).includes('Full reset')), 'a refusal keeps the list so another reset can be picked');
+
+  // A list that cannot be read is reported in place, not as an empty account.
+  resets = { ok: false, error: 'request failed' };
+  command('r')();
+  await settle();
+  assert.ok(rows().some((row) => plain(row.children) === 'Unavailable: request failed'));
+
+  command('escape')();
+  assert.ok(toolbar().some((node) => label(node) === '[R] Refresh'), 'Escape returns to the limits view');
+  dispose();
 });
